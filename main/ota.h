@@ -21,8 +21,8 @@ public:
     bool HasNewVersion() { return has_new_version_; }
     bool HasMqttConfig() { return has_mqtt_config_; }
     bool HasWebsocketConfig() { return has_websocket_config_; }
-    // The server could not be asked, but an earlier answer left a websocket url and token: carry on with those
-    // (the protocol reads them from there anyway). False when there is no such saved pair.
+    // The server could not be asked, but an earlier response left a websocket url and token: carry on with those
+    // (the protocol reads them from there anyway). False when there is no saved pair.
     bool UseSavedWebsocketConfig();
     bool HasActivationCode() { return has_activation_code_; }
     bool HasServerTime() { return has_server_time_; }
@@ -36,7 +36,7 @@ public:
     const std::string& GetActivationMessage() const { return activation_message_; }
     const std::string& GetActivationCode() const { return activation_code_; }
     const std::string& GetActivationUrl() const { return activation_url_; }  // Lumi: the page the QR opens
-    const std::string& GetAssetsUrl() const { return assets_url_; }  // Lumi: newer models (the assets partition) for this build, from the answer's "assets"
+    const std::string& GetAssetsUrl() const { return assets_url_; }  // Lumi: newer models (assets partition) for this build, from the response's "assets"
     std::string GetCheckVersionUrl();
 
 private:

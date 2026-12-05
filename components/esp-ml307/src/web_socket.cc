@@ -462,12 +462,11 @@ void WebSocket::OnTcpData(const std::string& data) {
                 }
                 break;
             case 0x8: // 关闭帧
-                // Lumi: the peer's close code (RFC 6455: the first two payload bytes), for CloseCode() in OnDisconnected
+                // Lumi: the peer's close code (RFC 6455: the first two payload bytes), exposed through CloseCode()
                 close_code_ = payload_length >= 2 ? ((static_cast<uint8_t>(payload[0]) << 8) | static_cast<uint8_t>(payload[1])) : 0;
                 if (connected_.exchange(false)) {
-                    // Lumi: answer with a close frame (RFC 6455 5.5.1). Without it the server's socket never saw its close
-                    // finish: it kept the conversation it had ended as open and sent the device's tool calls there (they
-                    // timed out after 6 s while the device sat idle on its other line).
+                    // Lumi: answer with a close frame (RFC 6455 5.5.1). Without it the server never sees the close handshake finish
+                    // and keeps treating the closed connection as open.
                     uint8_t code[2] = {static_cast<uint8_t>(close_code_ >> 8), static_cast<uint8_t>(close_code_ & 0xFF)};
                     SendControlFrame(0x8, code, close_code_ ? 2 : 0);
                     if (on_disconnected_) on_disconnected_();

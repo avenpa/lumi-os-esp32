@@ -19,14 +19,13 @@
 
 #if CONFIG_LUMI_LINK
 namespace {
-// Lumi's own name, until the server sends the one its owner gave it, on the English model in
-// letters (esp-sr's letter-to-sound) for a Korean board too: 루미야 is heard as "lumi"/"loomy". In the emulator with synthetic voices
-// (12-01): English 8/8, none of 4 near-misses; Korean 11/12 over two runs, one near-miss (루미큐브) of 12, where the Chinese model with
-// pinyin heard 8/12 (and took 2.7 MB more of every download: it is no longer built in); no wake in 8 long TV lines. Never measured in a room.
+// Default wake phrases until the server sends the user's own name. They run on the English model (esp-sr's
+// letter-to-sound) even on Korean boards, so Korean "루미야" is matched as "lumi"/"loomy". Tested only in an emulator
+// with synthetic voices, not in a real room; the Chinese (pinyin) model did worse and added 2.7 MB to every download.
 constexpr const char* kNamesEn = "hey lumi|hi lumi|okay lumi|lumi ya|lumi|hey loomy|loomy";
 constexpr const char* kSayEn = "Hey Lumi";
 constexpr const char* kSayKo = "루미야";
-// The model's timeout (it starts over after it): xiaozhi's 3 s cut a name said across a restart; 20 s heard 8/8 in the emulator (11-27).
+// The model's timeout (it starts over afterwards). xiaozhi's 3 s cut off a name spoken across a restart.
 constexpr int kNameMs = 20000;
 }  // namespace
 #endif
@@ -143,9 +142,9 @@ bool CustomWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) 
 
 #if CONFIG_LUMI_LINK && CONFIG_SPIRAM_USE_MALLOC
 namespace {
-// The model and its phrase list are built from many small blocks, which malloc keeps in internal RAM (under
-// CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL): it fell to 7.8 KB free while the name model loaded (12-01 emulator), at the moment the board's
-// line opens (its TLS needs internal RAM). While it loads, blocks over 16 bytes go to PSRAM first, as the model's weights already do.
+// The model and its phrase list are built from many small blocks, which malloc keeps in internal RAM (with
+// CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL). Internal RAM ran down to 7.8 KB while the model loaded, exactly when the
+// control line opens its TLS connection. While loading, blocks over 16 bytes go to PSRAM first, as the model's weights do.
 struct ToPsram {
     ToPsram() { heap_caps_malloc_extmem_enable(16); }
     ~ToPsram() { heap_caps_malloc_extmem_enable(CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL); }
@@ -158,8 +157,8 @@ bool CustomWakeWord::LoadModel() {
     ToPsram to_psram;
     const size_t low0 = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
 #endif
-    if (multinet_model_data_ != nullptr) {  // again (Reload): the old model goes first; its command list goes in esp_mn_commands_alloc below
-        // (freeing it here logged "not initialized" on every reload: something in esp-sr had let go of it already, 12-01 emulator)
+    if (multinet_model_data_ != nullptr) {  // reload: free the old model first; its command list is freed in esp_mn_commands_alloc below
+        // Freeing it here logged "not initialized" on every reload: esp-sr had already released it.
         multinet_->destroy(multinet_model_data_);
         multinet_model_data_ = nullptr;
     }
@@ -184,8 +183,8 @@ bool CustomWakeWord::LoadModel() {
     multinet_->set_det_threshold(multinet_model_data_, threshold_);
     input_buffer_.clear();
     input_buffer_.reserve(multinet_->get_samp_chunksize(multinet_model_data_));
-    // the list belongs to this model (esp-sr's examples alloc it first): without it the Chinese model kept its own air-conditioner commands
-    // and none of Lumi's (11-27)
+    // The list belongs to this model (esp-sr's examples allocate it first). Without it, the Chinese model kept its own
+    // air-conditioner commands and none of Lumi's.
     esp_mn_commands_alloc(multinet_, multinet_model_data_);
     esp_mn_commands_clear();
     for (int i = 0; i < commands_.size(); i++) {
@@ -306,10 +305,8 @@ void CustomWakeWord::FeedSamples(const int16_t* data, size_t samples, bool mono)
         wake_word_audio_cache_.Store(input_buffer_.data(), chunksize);
 #endif
 
-        // No task switch on this core while MultiNet runs: it keeps its loop state in PIE vector registers (dl_tie728_*), and switched out
-        // mid-loop it crashed (LoadStorePIFAddrError). Seen first in the emulator (11-27), where this was all it did; 0.0.2 left it there,
-        // and a real board on 0.0.2 restarted every 5 to 80 s once idle (12-04, the name model running). The emulator without it, 12-04:
-        // the same crash in the same loop (dl_tie728_pointwise_conv1d, 16 KB stack); with it, none. One detect() is 32 ms of audio.
+        // No task switch on this core while MultiNet runs: it keeps its loop state in PIE vector registers (dl_tie728_*),
+        // and being switched out mid-loop crashed with LoadStorePIFAddrError. One detect() covers 32 ms of audio.
         vTaskSuspendAll();
         esp_mn_state_t mn_state = multinet_->detect(multinet_model_data_, input_buffer_.data());
         xTaskResumeAll();

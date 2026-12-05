@@ -1,12 +1,11 @@
 #pragma once
-// The captive portal's DNS answer, kept apart from the socket code so it can be tested on a PC
-// (lumi-esp32/host/wifi/dns-test.sh).
+// The captive portal's DNS answer, kept apart from the socket code so it can be tested on a PC.
 //
-// The old answer was the query with an A record stuck on its end. Two things broke that:
-//  - a query with EDNS (an OPT record in the additional section) got the A record after the OPT record,
-//    which resolvers reject as malformed ("OPT record somewhere other than the additional section");
-//  - AAAA and HTTPS (type 65) queries got an A record as their answer, a type they did not ask for.
-// Now: header + the one question, then one A record only for A/ANY questions, an empty NOERROR otherwise.
+// The previous answer was the query with an A record appended. Two problems:
+//  - a query with EDNS (an OPT record in the additional section) got the A record after the OPT record, which resolvers
+//    reject as malformed ("OPT record somewhere other than the additional section");
+//  - AAAA and HTTPS (type 65) queries were answered with an A record, a type they did not ask for.
+// Now: header + the one question, then one A record only for A/ANY questions, and an empty NOERROR otherwise.
 #include <stdint.h>
 #include <string.h>
 

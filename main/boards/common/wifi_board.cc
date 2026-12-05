@@ -28,7 +28,7 @@ static const char *TAG = "WifiBoard";
 
 // Connection timeout in seconds
 static constexpr int CONNECT_TIMEOUT_SEC = 60;
-// While the setup hotspot is open and a network is saved: how often to give it up and try the saved network again
+// While the setup hotspot is open and a network is saved: how often to give up the hotspot and retry the saved network.
 static constexpr int CONFIG_RETRY_SEC = 90;
 
 WifiBoard::WifiBoard() {
@@ -190,7 +190,7 @@ void WifiBoard::OnWifiConnectTimeout(void* arg) {
     ESP_LOGW(TAG, "WiFi connection timeout, entering config mode");
 
     WifiManager::GetInstance().StopStation();
-    // Keep the saved network: the hotspot is for setup, but if nobody comes we go back and try again (see below)
+    // Keep the saved network: the hotspot is for setup, but if nobody comes we go back and retry (see below).
     board->auto_retry_ = !SsidManager::GetInstance().GetSsidList().empty();
     board->StartWifiConfigMode();
 }
@@ -201,7 +201,7 @@ void WifiBoard::OnConfigRetryTimer(void* arg) {
         esp_timer_stop(board->config_retry_timer_);
         return;
     }
-    // Someone is on the hotspot (a phone on the setup page): leave them alone, look again next time.
+    // Someone is on the hotspot (a phone on the setup page): leave them alone and look again next time.
     wifi_sta_list_t list;
     if (esp_wifi_ap_get_sta_list(&list) == ESP_OK && list.num > 0) {
         ESP_LOGI(TAG, "Setup hotspot in use (%d), not retrying the saved network", list.num);
@@ -209,7 +209,7 @@ void WifiBoard::OnConfigRetryTimer(void* arg) {
     }
     if (board->retry_busy_) return;
     board->retry_busy_ = true;
-    // Closing the hotspot stops the web server and joins other tasks: not in the timer task.
+    // Closing the hotspot stops the web server and joins other tasks, so it cannot run in the timer task.
     xTaskCreate([](void* a) {
         auto* b = static_cast<WifiBoard*>(a);
         ESP_LOGI(TAG, "Setup hotspot idle, trying the saved network again");
@@ -221,10 +221,10 @@ void WifiBoard::OnConfigRetryTimer(void* arg) {
 }
 
 #if CONFIG_LUMI_EYES
-// Two QRs, one after the other. First the hotspot (WIFI:): the phone camera joins it. iPhones that join this way
-// usually don't open the setup page by themselves (no captive-portal sheet; joining from Settings does show it),
-// so once a phone is on the hotspot the card turns into the page's address: the camera opens it in the browser.
-// Back to the first one when the last phone leaves.
+// Two QRs, shown one after the other. First the hotspot (WIFI:), which the phone camera joins. iPhones that join this
+// way usually do not open the setup page on their own (no captive-portal sheet; joining from Settings does show it),
+// so once a phone is on the hotspot the card switches to the page's address, which the camera opens in a browser.
+// It switches back when the last phone leaves.
 static bool LumiSetupQr(bool joined) {
     auto& wifi_manager = WifiManager::GetInstance();
     if (joined) {
@@ -247,7 +247,7 @@ void WifiBoard::StartWifiConfigMode() {
     if (auto_retry_) {
         esp_timer_start_periodic(config_retry_timer_, CONFIG_RETRY_SEC * 1000000ULL);
     }
-    // The setup card and its sound come once; a retry that ends up here again shows the card quietly.
+    // The setup card and its sound appear once; a retry that ends up here again shows the card quietly.
     const bool announce = !config_announced_;
     config_announced_ = true;
     // Transition to wifi configuring state
@@ -258,7 +258,7 @@ void WifiBoard::StartWifiConfigMode() {
     wifi_manager.StartConfigAp();
 
 #if CONFIG_LUMI_EYES
-    // A phone joining or leaving the hotspot flips the card between the two QRs (see LumiSetupQr).
+    // A phone joining or leaving the hotspot switches the card between the two QRs (see LumiSetupQr).
     static bool hooked = false;
     if (!hooked) {
         hooked = true;
@@ -277,8 +277,8 @@ void WifiBoard::StartWifiConfigMode() {
     // Show config prompt after a short delay
     Application::GetInstance().Schedule([&wifi_manager, announce]() {
 #if CONFIG_LUMI_EYES
-        // Lumi: QR first, words only when the screen is too small for one. Not if setup already ended meanwhile
-        // (the card would stay up: the face only takes it down on a state change).
+        // Lumi: QR first, text only when the screen is too small for one. Skip it if setup already ended meanwhile
+        // (the card would stay up: the face only removes it on a state change).
         if (Application::GetInstance().GetDeviceState() != kDeviceStateWifiConfiguring) return;
         if (LumiSetupQr(false)) {
             Board::GetInstance().GetDisplay()->SetStatus(Lang::Strings::WIFI_CONFIG_MODE);

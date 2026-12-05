@@ -1,7 +1,7 @@
-// What this Lumi is built into: screen, sound, camera, battery, chips on the I2C buses, motors.
-// Found at boot (board facts + I2C probing with chip-ID checks), sent with the OTA query ("body")
-// and through MCP (self.body.*). Plain PWM servos cannot say they are there, so first setup moves
-// each one and asks the owner which part moved (the server runs that talk; parts are kept in NVS).
+// Describes what this device is built from: screen, sound, camera, battery, I2C chips, motors.
+// Detected at boot (board config plus I2C probing with chip-ID checks), sent with the OTA query ("body")
+// and exposed through MCP (self.body.*). PWM servos cannot announce themselves, so setup moves each one
+// and asks which part moved; the assignment is stored in NVS.
 #pragma once
 #include <cstdint>
 #include <atomic>
@@ -40,13 +40,12 @@ class Body {
   void Gesture(const std::string& name);  // nod, shake, tilt, up, down, happy (queued, non-blocking)
   void OnEmotion(const std::string& lumi_expr);
   bool HasParts() const;
-  // The owner's limits for a part (device.avenpa's motor settings), for every motion of it, the face's gestures too:
-  // the offset is cut to +-max, turned around when flip, then trim is added (the server's order). Kept in NVS.
-  // limits: JSON text {"<part>": {"max": 10..90, "flip": bool, "trim": -30..30}, ...}, the whole set (a part left out, or {}:
-  // back to no limit). false: not JSON. The same set again is not written again.
+  // Per-part motion limits, applied to every motion including the face's gestures: the offset is clamped to
+  // +-max, inverted if flip, then trim is added. Stored in NVS.
+  // limits is JSON: {"<part>": {"max": 10..90, "flip": bool, "trim": -30..30}, ...}. It replaces the whole set
+  // (omitted parts and {} mean no limit). Returns false if the text is not JSON. Writing the same set again is a no-op.
   bool SetLimits(const std::string& limits);
-  void Stop();  // drop the motions waiting, cut the one running, and let every servo go limp (no PWM); the face's own
-                // gestures rest until the owner moves something again (or 10 minutes)
+  void Stop();  // drop queued motions, cut the running one, release every servo (no PWM); face gestures stay idle for 10 min
 
  private:
   Body() = default;
@@ -62,7 +61,7 @@ class Body {
   void LoadLimits();
   static std::map<std::string, Limit> ParseLimits(const std::string& js, bool* ok);
   static std::string LimitsJson(const std::map<std::string, Limit>& m);
-  int64_t stopped_us_ = 0;  // Stop() at: no gestures of its own for a while
+  int64_t stopped_us_ = 0;  // time of the last Stop(); the face's own gestures are suppressed for a while after it
   float Limited(const Servo& s, float offset) const;
   std::map<std::string, Limit> limits_;  // by part, under parts_mu_
   std::atomic<uint32_t> stop_gen_{0};    // Stop() bumps it: the running motion ends at its next step
@@ -76,7 +75,7 @@ class Body {
   void* queue_ = nullptr;
   std::string last_emotion_;
   int64_t last_gesture_us_ = 0;
-  mutable std::mutex parts_mu_;  // Servo::part: set from MCP (SetPart), read from the face's task (OnEmotion)
+  mutable std::mutex parts_mu_;  // Servo::part is set from MCP (SetPart) and read from the face task (OnEmotion)
 };
 
 }  // namespace lumi

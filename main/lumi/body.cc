@@ -42,7 +42,7 @@ Body& Body::Get() {
   return b;
 }
 
-// ---- I2C: who answers, and is it who the address says it might be ----
+// ---- I2C probing ----
 static bool readReg(i2c_master_bus_handle_t bus, uint8_t addr, uint8_t reg, uint8_t* out) {
   i2c_device_config_t cfg = {};
   cfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
@@ -73,9 +73,9 @@ static Chip identify(i2c_master_bus_handle_t bus, int port, uint8_t a) {
   if ((a == 0x18 || a == 0x19) && r(0xFD, v) && v == 0x83) { c.chip = "ES8311"; c.kind = "audio"; }
   else if ((a == 0x10 || a == 0x11) ) { c.chip = "ES8388?"; c.kind = "audio"; }
   else if (a >= 0x40 && a <= 0x43 && r(0xFD, v) && v == 0x72) { c.chip = "ES7210"; c.kind = "audio"; }
-  // PCA9685: MODE2's top bits are 0, the prescaler is at least 3 and the all-call address register holds its 0xE0 (0x70 << 1);
-  // nothing here writes it. Without that last one, other chips at 0x40-0x47 that answer small numbers (INA219, HTU21,
-  // HDC1080...) passed, and the setup then wrote the PCA's registers into them and listed 16 servos that were not there.
+  // PCA9685: MODE2's top bits are 0, the prescaler is at least 3 and the all-call address register holds 0xE0 (0x70 << 1).
+  // The last check matters: other chips at 0x40-0x47 (INA219, HTU21, HDC1080...) pass the first two, and setup
+  // would then write PCA registers into them.
   else if (a >= 0x40 && a <= 0x47 && r(0x01, v) && (v & 0xE0) == 0 && r(0xFE, w) && w >= 3 && r(0x05, v) && v == 0xE0) { c.chip = "PCA9685"; c.kind = "servo_driver"; }
   else if ((a == 0x68 || a == 0x69) && r(0x75, v) && (v == 0x68 || v == 0x70 || v == 0x71 || v == 0x19)) {
     c.chip = v == 0x19 ? "MPU6886" : v == 0x68 ? "MPU6050" : "MPU6500"; c.kind = "imu";
@@ -115,7 +115,7 @@ void Body::ProbeI2c() {
 
 // ---- servos ----
 static constexpr ledc_timer_t SERVO_TIMER = LEDC_TIMER_3;
-static constexpr int SERVO_CH0 = 2;  // channel 0/1 are often the backlight
+static constexpr int SERVO_CH0 = 2;  // channels 0/1 are often the backlight
 
 void Body::SetupServos() {
   // GPIO servos the maker listed (menuconfig: Lumi -> servo GPIOs, e.g. "38,39")
@@ -187,7 +187,7 @@ void Body::Write(const Servo& s, float angle) {
   }
 }
 
-// One motion = up to 16 steps; the task glides each servo there in 20 ms steps.
+// One motion is up to 16 steps; the task glides each servo there in 20 ms steps.
 struct Motion {
   int n;
   struct { int id; float angle; int ms; } s[16];
@@ -198,7 +198,7 @@ void Body::Task(void* arg) {
   for (auto& x : now) x = -1;
   Motion m;
   while (xQueueReceive((QueueHandle_t)self->queue_, &m, portMAX_DELAY) == pdTRUE) {
-    if (m.n < 0) {  // Stop(): every servo limp
+    if (m.n < 0) {  // Stop(): release every servo
       for (auto& s : self->servos_) self->Release(s);
       continue;
     }
@@ -215,7 +215,7 @@ void Body::Task(void* arg) {
         vTaskDelay(pdMS_TO_TICKS(20));
       }
       if (gen == self->stop_gen_) now[k] = to;
-      else now[k] = from + (to - from) * 0.5f;  // cut on the way: about there (the next move glides from near where it stopped)
+      else now[k] = from + (to - from) * 0.5f;  // cut mid-move: assume about halfway
     }
   }
 }
@@ -228,7 +228,7 @@ bool Body::Queue(std::vector<std::pair<int, std::pair<float, int>>> steps) {
     if (!sv) continue;
     m.s[m.n++] = {st.first, sv->center + Limited(*sv, st.second.first), st.second.second};
   }
-  return m.n && xQueueSend((QueueHandle_t)queue_, &m, 0) == pdTRUE;  // a full queue (4 motions waiting) drops it: say so
+  return m.n && xQueueSend((QueueHandle_t)queue_, &m, 0) == pdTRUE;  // a full queue (4 motions) rejects the new one
 }
 
 float Body::Limited(const Servo& s, float offset) const {
@@ -288,11 +288,11 @@ bool Body::SetLimits(const std::string& limits) {
   const std::string js = LimitsJson(m);
   {
     std::lock_guard<std::mutex> g(parts_mu_);
-    if (LimitsJson(limits_) == js) return true;  // sent again at every hello: nothing to write
+    if (LimitsJson(limits_) == js) return true;  // the hello message resends the same set: nothing to write
     limits_ = std::move(m);
   }
   ESP_LOGI(TAG, "limits %s", js.c_str());
-  nvs_handle_t h;  // not Settings::SetString (it aborts on a full NVS)
+  nvs_handle_t h;  // not Settings::SetString, which aborts on a full NVS
   if (nvs_open("lumi_body", NVS_READWRITE, &h) != ESP_OK) return false;
   bool saved = nvs_set_str(h, "limits", js.c_str()) == ESP_OK && nvs_commit(h) == ESP_OK;
   nvs_close(h);
@@ -323,15 +323,15 @@ void Body::Stop() {
 
 bool Body::Wiggle(int id) {
   if (!Find(id)) return false;
-  stopped_us_ = 0;  // the owner moves it: gestures may come back
+  stopped_us_ = 0;  // a deliberate move re-enables face gestures
   return Queue({{id, {20, 250}}, {id, {-20, 400}}, {id, {20, 400}}, {id, {0, 250}}});
 }
 bool Body::SetPart(int id, const std::string& part) {
   Servo* s = Find(id);
   if (!s || !knownPart(part)) return false;
   { std::lock_guard<std::mutex> g(parts_mu_); s->part = part == "none" ? "none" : part; }
-  // Not Settings::SetString: it aborts (ESP_ERROR_CHECK) when the NVS is full or would not open, which turned a model's
-  // tool call into a restart. The part stays known until the next restart either way.
+  // Not Settings::SetString: it aborts (ESP_ERROR_CHECK) when NVS is full or will not open, which would turn
+  // a model's tool call into a restart. The part stays known until the next reboot either way.
   nvs_handle_t h;
   if (nvs_open("lumi_body", NVS_READWRITE, &h) != ESP_OK) return false;
   bool ok = nvs_set_str(h, ("p" + std::to_string(id)).c_str(), s->part.c_str()) == ESP_OK && nvs_commit(h) == ESP_OK;
@@ -340,7 +340,7 @@ bool Body::SetPart(int id, const std::string& part) {
   return ok;
 }
 bool Body::Move(const std::string& part, int angle, int ms) {
-  // "" is every servo nobody has named yet and "none" one with nothing on it: a model sending part="" moved one of those
+  // "" means any servo not named yet and "none" a servo with nothing attached; moving those is refused.
   if (part.empty() || part == "none" || !knownPart(part)) return false;
   Servo* s = ByPart(part);
   if (!s) return false;
@@ -363,10 +363,9 @@ void Body::Gesture(const std::string& g) {
 }
 void Body::OnEmotion(const std::string& e) {
   if (!auto_gestures_ || board_motors_ || !HasParts()) return;
-  // after "stop everything" its own gestures rest until the owner moves something again, or 10 minutes (as the server does)
+  // After Stop(), face gestures stay idle for 10 minutes unless something else moves a servo.
   if (stopped_us_ && esp_timer_get_time() - stopped_us_ < 600LL * 1000000) return;
-  // The same feeling again moves again, just not within a few seconds (it used to never move again: every
-  // happy reply after the first one stayed still until a different emotion came).
+  // The same emotion repeats its gesture, but not within a few seconds.
   int64_t now = esp_timer_get_time();
   if (e == last_emotion_ && now - last_gesture_us_ < 4000000) return;
   last_emotion_ = e;
@@ -484,8 +483,7 @@ void Body::AddTools(McpServer& mcp) {
   mcp.AddTool("self.body.gesture", "Play a body gesture: nod, shake, tilt, up, down, happy.",
               PropertyList({Property("name", kPropertyTypeString)}),
               [this](const PropertyList& p) -> ReturnValue { Gesture(p["name"].value<std::string>()); return true; });
-  // The owner's settings (device.avenpa). Listed in tools/list (the server offers only listed tools to the page and
-  // decides which reach the model), so not user-only tools (those are left out of the list).
+  // Owner settings. Listed in tools/list, so these are not user-only tools.
   mcp.AddTool("self.body.set_limits",
                       "The owner's limits for the body parts, for every motion (the face's own gestures too). limits: JSON "
                       "text {\"<part>\": {\"max\": 10..90, \"flip\": bool, \"trim\": -30..30}}, the whole set: a part "

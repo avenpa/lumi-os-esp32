@@ -60,8 +60,8 @@ private:
     static constexpr EventBits_t kVoiceProcessingEnabled = 1 << 1;
     static constexpr EventBits_t kAfeActive = 1 << 2;
     static constexpr size_t kProcessingTaskStackSize = 4096;
-    // Lumi (0.0.3): with the name model (MultiNet) its detect() runs on this task too. It used at most 2.2 KB of 16 (12-04 emulator: idle,
-    // 8 names and 4 other lines, detect and its log). 8 KB: room for what a real board adds (interrupts on it; not measured there). PSRAM.
+    // Lumi: with the name model (MultiNet), its detect() runs on this task too. It used at most 2.2 KB of 16 in the
+    // emulator; 8 KB leaves room for what a real board adds (interrupts; not measured there). Allocated in PSRAM.
     static constexpr size_t kMultiNetTaskStackSize = 8192;
 
     AudioCodec* codec_ = nullptr;
@@ -98,18 +98,18 @@ private:
     std::function<void(std::vector<int16_t>&&)> output_callback_;
     std::function<void(bool)> vad_state_change_callback_;
 
-    // Lumi (0.0.3): the name model (MultiNet) hears only while someone may be talking (the AFE's VAD), from a little before it said so
-    // until a little after: before, it ran all the time (12-04 emulator, a quiet room: ~40% of a core freed). ProcessingTask's alone.
-    static constexpr int kGatePreMs = 600;    // the start of "Hey Lumi" before the VAD says speech
-    static constexpr int kGateHangMs = 2000;  // after the last speech: the rest of the phrase and the model's own delay
-    std::vector<int16_t> gate_ring_;          // the last kGatePreMs of output, oldest at gate_pos_ once full
+    // Lumi: the name model (MultiNet) only runs while someone may be talking (the AFE's VAD), from a little before the
+    // VAD fires until a little after. Running it continuously cost about 40% of a core in a quiet room. Used by ProcessingTask only.
+    static constexpr int kGatePreMs = 600;    // the start of "Hey Lumi" before the VAD reports speech
+    static constexpr int kGateHangMs = 2000;  // after the last speech: the rest of the phrase plus the model's own delay
+    std::vector<int16_t> gate_ring_;          // the last kGatePreMs of output; oldest at gate_pos_ once full
     size_t gate_pos_ = 0;
     bool gate_full_ = false;
     bool gate_open_ = false;
-    int64_t gate_speech_us_ = 0;              // the last speech frame
-    int64_t gate_seen_us_ = 0;                // the last frame it was given (a gap: it was off, and the ring is old)
+    int64_t gate_speech_us_ = 0;              // last speech frame
+    int64_t gate_seen_us_ = 0;                // last frame received (a gap means the gate was off and the ring is stale)
     int64_t gate_minute_us_ = 0;
-    uint32_t gate_frames_ = 0, gate_fed_ = 0; // this minute: frames, and those the model heard
+    uint32_t gate_frames_ = 0, gate_fed_ = 0; // this minute: frames seen, and frames the model heard
 
     TaskHandle_t wake_word_encode_task_ = nullptr;
     StaticTask_t* wake_word_encode_task_buffer_ = nullptr;

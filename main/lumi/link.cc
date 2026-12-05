@@ -30,8 +30,8 @@
 
 #define TAG "LumiLink"
 
-// Set before the restart a refused key causes, so the next refusal after it only waits (RTC_NOINIT: kept across a restart,
-// random after power-up, hence the magic value).
+// Set before the restart that a refused key causes, so the next refusal only waits. RTC_NOINIT survives a restart
+// but is random after power-up, hence the magic value.
 static RTC_NOINIT_ATTR uint32_t s_refused;
 static constexpr uint32_t kRefusedMagic = 0x4c52464bu;
 
@@ -51,7 +51,7 @@ static const char* stateName(int s) {
   }
 }
 
-// A conversation (or an update) owns the network: the link steps aside.
+// A conversation or an update owns the network: the link steps aside.
 static bool busy(int s) {
   return s == kDeviceStateConnecting || s == kDeviceStateListening || s == kDeviceStateSpeaking ||
          s == kDeviceStateUpgrading || s == kDeviceStateAudioTesting;
@@ -92,12 +92,12 @@ bool Link::HoldValid() {
   esp_ota_img_states_t st;
   if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) != ESP_OK || st != ESP_OTA_IMG_PENDING_VERIFY) return false;
   Settings s("websocket", false);
-  if (s.GetString("lumi_ctl").empty()) return false;  // no line to wait for
+  if (s.GetString("lumi_ctl").empty()) return false;  // no control line to wait for
   hold_ = true;
   if (!valid_timer_) {
     esp_timer_create_args_t a = {};
-    // A firmware that crashes at the line (2.7.0's stack overflow) does so within seconds; 10 minutes left a board that was
-    // unplugged during its first setup (still waiting to be added) rolling back to the old one and updating again.
+    // A firmware that crashes at the line does so within seconds. A longer timer would roll back a board unplugged during
+    // its first setup (still waiting to be added) and update it again.
     a.callback = [](void*) { Get().MarkValid("3 minutes without a crash"); };
     a.name = "lumi_valid";
     esp_timer_create(&a, (esp_timer_handle_t*)&valid_timer_);
@@ -131,8 +131,8 @@ void Link::Drop() {
 }
 
 bool Link::Send(const std::string& s) {
-  // The socket is taken under the lock and used outside it: a send that stalls (TLS, up to 10 s on a bad link) held the
-  // lock, and the main task (state changes, replies) then waited on it too.
+  // The socket is taken under the lock and used outside it: a send that stalls (TLS, up to 10 s on a bad link) would
+  // hold the lock and block the main task (state changes, replies) too.
   std::shared_ptr<WebSocket> ws;
   { std::lock_guard<std::mutex> g(mu_); ws = ws_; }
   if (!ws || !ws->IsConnected()) return false;
@@ -160,7 +160,7 @@ void Link::Task() {
       Application::GetInstance().Schedule([m = std::string(data, len)]() { Get().Handle(m); });
     });
     std::weak_ptr<WebSocket> weak = ws;
-    ws->OnPing([weak](const char* data, size_t len) {  // sent from the main task (see websocket_protocol.cc)
+    ws->OnPing([weak](const char* data, size_t len) {  // the pong is sent from the main task
       Application::GetInstance().Schedule([weak, p = std::string(data, len)]() {
         if (auto w = weak.lock()) w->SendPong(p.data(), p.size());
       });
@@ -169,8 +169,8 @@ void Link::Task() {
     const uint32_t gen = ++gen_;
     ws->OnDisconnected([this, gen, weak]() {
       if (gen != gen_) return;  // an earlier socket closing late: not this connection
-      // 4001 "replaced": another board with this Client-Id took the line (a cloned flash). Fighting it would swap the
-      // line every second or two between the two, so this one waits a minute before it asks again.
+      // 4001 "replaced": another board with this Client-Id took the line (e.g. a cloned flash). Fighting it would swap
+      // the line every second or two, so this one waits a minute before asking again.
       if (auto w = weak.lock()) { if (w->CloseCode() == 4001) replaced_ = true; }
       alive_ = false;
       if (task_) xTaskNotifyGive((TaskHandle_t)task_);
@@ -181,14 +181,14 @@ void Link::Task() {
     if (!ok || paused_) {
       if (!ok) ESP_LOGW(TAG, "connect failed (%s), again in %ds", ok.error().ToString().c_str(), backoff);
       ws->Close();
-      // The server answered (any HTTP status): Wi-Fi, DNS, TLS and this firmware work. Mark it good now; otherwise the
-      // restart below rolled a just-updated firmware back to the old one (it was still waiting for the line).
+      // The server answered (any HTTP status), so Wi-Fi, DNS, TLS and this firmware work. Mark the image good now;
+      // otherwise the restart below would roll back a just-updated firmware that was still waiting for the line.
       if (!ok && ws->HttpStatus() > 0) MarkValid("the server answered");
       if (!ok && (ws->HttpStatus() == 401 || ws->HttpStatus() == 403)) {
-        // The server no longer knows this key (the device was removed from its account, or a newer key replaced it).
-        // Asking again cannot fix that: drop the key and restart, so the boot's OTA check shows the add code / QR again
-        // (or, still added, hands a new key). Once: s_refused survives the restart (not a power cycle), so a server that
-        // keeps refusing the key it just handed out gets asked every minute instead of a restart every boot.
+        // The server no longer knows this key (device removed from its account, or a newer key replaced it). Asking again
+        // cannot help: drop the key and restart, so the boot's OTA check shows the add code / QR again (or hands out a new key
+        // if still added). Done once: s_refused survives the restart (not a power cycle), so a server that keeps refusing a
+        // fresh key is retried every minute instead of restarting at every boot.
         if (s_refused != kRefusedMagic) {
           s_refused = kRefusedMagic;
           { Settings w("websocket", true); w.SetString("token", ""); }
@@ -210,16 +210,16 @@ void Link::Task() {
     last_rx_us_ = esp_timer_get_time();
     Send(Hello());
     vitals_us_ = esp_timer_get_time();
-    Application::GetInstance().Schedule([]() { Get().SendVitals(true); });  // right after the hello: the battery and the signal, when there are any
+    Application::GetInstance().Schedule([]() { Get().SendVitals(true); });  // right after the hello: battery and signal, where available
     Application::GetInstance().Schedule([]() { Get().SendWake(); });  // what it answers to (or once its audio is up)
     ESP_LOGI(TAG, "connected");
     MarkValid("line connected");
 
-    // Wait. A ping every 25 s keeps NAT and the server's idle timer happy; no answer for 70 s = gone.
+    // Wait. A ping every 25 s keeps NAT and the server's idle timer alive; no answer for 70 s means the line is gone.
     while (alive_ && !paused_) {
       if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(25000)) == 0) {
         if (esp_timer_get_time() - last_rx_us_ > 70LL * 1000000) { ESP_LOGW(TAG, "no answer, reconnecting"); break; }
-        if (esp_timer_get_time() - vitals_us_ >= 60LL * 1000000) {  // about once a minute (this wakes every 25 s): sent only when it changed
+        if (esp_timer_get_time() - vitals_us_ >= 60LL * 1000000) {  // about once a minute (this loop wakes every 25 s); sent only when it changed
           vitals_us_ = esp_timer_get_time();
           Application::GetInstance().Schedule([]() { Get().SendVitals(false); });
         }
@@ -229,8 +229,8 @@ void Link::Task() {
       }
     }
     Drop();
-    // Back to 2 s only after a line that held: a server that takes the line and closes it at once (a policy close,
-    // a refused hello) got a full TLS handshake every 2-4 s, for good.
+    // Return to the 2 s retry only after a line that held: a server that accepts and immediately closes (policy close,
+    // refused hello) would otherwise get a full TLS handshake every 2-4 s.
     const bool held = esp_timer_get_time() - up_since > 30LL * 1000000;
     if (held) backoff = 2;
     if (replaced_) {
@@ -255,7 +255,7 @@ template <class F> static bool withFace(F f) {
   return true;
 }
 
-// What this device is: the app version and what the web page may ask of it.
+// Describes this device: the app version and what the web page may ask of it.
 std::string Link::Hello() {
   const esp_app_desc_t* app = esp_app_get_description();
   cJSON* o = cJSON_CreateObject();
@@ -264,8 +264,8 @@ std::string Link::Hello() {
   cJSON_AddStringToObject(o, "state", stateName(state_));
   cJSON_AddStringToObject(o, "ver", app ? app->version : "");
   cJSON_AddStringToObject(o, "kind", "esp");
-  cJSON_AddStringToObject(o, "lang", Lang::CODE);  // the language of its own words and prompts now
-  static const std::string boot = [] {  // random per boot, the same for every reconnect until the next restart: tells two boards with one Client-Id from one board that reconnects
+  cJSON_AddStringToObject(o, "lang", Lang::CODE);  // language of its own words and prompts
+  static const std::string boot = [] {  // random per boot, the same for every reconnect until the next restart: distinguishes two boards sharing a Client-Id from one board reconnecting
     char b[13];
     snprintf(b, sizeof(b), "%08x%04x", (unsigned)esp_random(), (unsigned)(esp_random() & 0xffff));
     return std::string(b);
@@ -274,17 +274,17 @@ std::string Link::Hello() {
   cJSON* caps = cJSON_AddArrayToObject(o, "caps");
   cJSON_AddItemToArray(caps, cJSON_CreateString("web"));
   const esp_partition_t* running = esp_ota_get_running_partition();
-  if (running && running->subtype != ESP_PARTITION_SUBTYPE_APP_FACTORY && esp_ota_get_next_update_partition(nullptr))  // a 4 MB table has no second slot: no OTA
+  if (running && running->subtype != ESP_PARTITION_SUBTYPE_APP_FACTORY && esp_ota_get_next_update_partition(nullptr))  // a 4 MB partition table has no second slot: no OTA
     cJSON_AddItemToArray(caps, cJSON_CreateString("update"));
   auto& board = Board::GetInstance();
   if (board.GetAudioCodec()) cJSON_AddItemToArray(caps, cJSON_CreateString("volume"));
   if (board.GetBacklight()) cJSON_AddItemToArray(caps, cJSON_CreateString("brightness"));
   if (Body::Get().HasParts()) cJSON_AddItemToArray(caps, cJSON_CreateString("body"));
 #ifdef LANG_MULTI
-  cJSON_AddItemToArray(caps, cJSON_CreateString("lang"));  // its languages are all in this build: "lang" switches at once
+  cJSON_AddItemToArray(caps, cJSON_CreateString("lang"));  // all its languages are in this build: "lang" switches at once
 #endif
 #if CONFIG_USE_CUSTOM_WAKE_WORD
-  cJSON_AddItemToArray(caps, cJSON_CreateString("wake"));  // it answers to its name, and takes a new one ("wake")
+  cJSON_AddItemToArray(caps, cJSON_CreateString("wake"));  // it answers to its name and accepts a new one ("wake")
 #endif
   char* js = cJSON_PrintUnformatted(o);
   std::string out = js ? js : "{}";
@@ -293,9 +293,9 @@ std::string Link::Hello() {
   return out;
 }
 
-// The battery (a board that can read one) and the Wi-Fi signal, as optional fields of a "state" message. A field is left out when
-// this hardware cannot tell: nothing is made up. force: the first time after connecting; else only when something changed
-// (the battery by a point, the signal by 3 dB or more: it flickers by 1-2 dB on its own).
+// Battery (on boards that can read one) and Wi-Fi signal, as optional fields of a "state" message. A field is omitted
+// when the hardware cannot report it. force: first time after connecting; otherwise only when something changed
+// (battery by a point, signal by 3 dB or more: it flickers by 1-2 dB on its own).
 void Link::SendVitals(bool force) {
   int bat = -1, level = 0;
   bool charging = false, discharging = false;
@@ -312,8 +312,8 @@ void Link::SendVitals(bool force) {
   if (Send(s)) { sent_bat_ = bat; sent_rssi_valid_ = has_rssi; sent_rssi_ = has_rssi ? ap.rssi : 0; }
 }
 
-// From the server (main task). "mcp": a tool call from the phone; "talk": open a conversation (the server
-// then says what the owner typed); "ping": nothing.
+// Messages from the server (main task). "mcp": a tool call from the phone; "talk": open a conversation (the server
+// then supplies what the user typed); "ping": nothing.
 void Link::Handle(const std::string& msg) {
   cJSON* root = cJSON_ParseWithLength(msg.data(), msg.size());
   if (!root) return;
@@ -329,7 +329,7 @@ void Link::Handle(const std::string& msg) {
     } else if (!strcmp(type->valuestring, "talk")) {
       Application::GetInstance().WakeWordInvoke("lumi:phone");
     } else if (!strcmp(type->valuestring, "web")) {
-      // The same Lumi in the web chat: the eyes follow. Only while idle (the face ignores the rest of the time too).
+      // The same Lumi in the web chat: the eyes follow, only while idle.
       cJSON* what = cJSON_GetObjectItem(root, "what");
       cJSON* mood = cJSON_GetObjectItem(root, "mood");
       if (cJSON_IsString(what) && Application::GetInstance().GetDeviceState() == kDeviceStateIdle) {
@@ -339,22 +339,22 @@ void Link::Handle(const std::string& msg) {
     } else if (!strcmp(type->valuestring, "update")) {
       Application::GetInstance().CheckUpdateNow();
 #ifdef LANG_MULTI
-    } else if (!strcmp(type->valuestring, "lang")) {  // the language its owner picked (or the account's): kept for the next boots too
+    } else if (!strcmp(type->valuestring, "lang")) {  // the language the user picked (or the account's); kept for the next boots too
       cJSON* lang = cJSON_GetObjectItem(root, "lang");
       if (cJSON_IsString(lang) && strcmp(lang->valuestring, Lang::CODE) != 0 && Lang::Use(lang->valuestring)) {
         Settings("lumi", true).SetString("lang", Lang::CODE);
         ESP_LOGI(TAG, "language now %s", Lang::CODE);
         if (Application::GetInstance().GetDeviceState() == kDeviceStateIdle)
           if (auto* display = Board::GetInstance().GetDisplay()) display->SetStatus(Lang::Strings::STANDBY);
-        Application::GetInstance().GetAudioService().ReloadWakeWords();  // what it tells people to say in that language (루미야, Hey Lumi); one English model hears both
+        Application::GetInstance().GetAudioService().ReloadWakeWords();  // reload the wake phrases shown in that language; one English model hears both
         Application::GetInstance().RefreshStartupWakeWordHint();
         SendWake();
       }
-      Send(std::string("{\"type\":\"lang\",\"lang\":\"") + Lang::CODE + "\"}");  // what it runs now (the same when that one isn't built in)
+      Send(std::string("{\"type\":\"lang\",\"lang\":\"") + Lang::CODE + "\"}");  // report what it runs now (unchanged if that language is not built in)
 #endif
-    } else if (!strcmp(type->valuestring, "wake")) {  // the name its owner gave it, as phrases for the name model (worker/wake.js)
-      // en: "hey nova|nova" (letters, a-z and spaces; the English model hears a Korean board too); say_en / say_ko: what the screen and
-      // the page tell people to say. Kept for the next boots; heard at once.
+    } else if (!strcmp(type->valuestring, "wake")) {  // the user's name for the device, as phrases for the name model
+      // en: "hey nova|nova" (a-z and spaces; the English model also serves Korean boards); say_en / say_ko: what the screen
+      // and the page tell people to say. Stored for the next boots and applied immediately.
       auto ok = [](cJSON* v, size_t max, bool letters) {
         if (!cJSON_IsString(v) || strlen(v->valuestring) > max) return false;
         if (letters) for (const char* c = v->valuestring; *c; c++) if (!((*c >= 'a' && *c <= 'z') || *c == ' ' || *c == '|')) return false;
@@ -376,9 +376,9 @@ void Link::Handle(const std::string& msg) {
         ESP_LOGW(TAG, "a name it can't take: left as it was");
       }
       SendWake();
-    } else if (!strcmp(type->valuestring, "quiet")) {  // do not disturb, set for all the owner's devices (worker/presence.js; again at each hello)
-      // left: how long, in ms (0: off). Its resting face is the sleepy one till then; it still wakes to its name, and alarms still ring
-      // (the server leaves out what it keeps quiet). 12-01: its page said "Do not disturb" over open eyes, the board never took the message.
+    } else if (!strcmp(type->valuestring, "quiet")) {  // do not disturb, applied to all the user's devices (resent at each hello)
+      // left: duration in ms (0: off). The resting face is the sleepy one until then; the device still wakes to its name
+      // and alarms still ring (the server omits what it keeps quiet).
       cJSON* left = cJSON_GetObjectItem(root, "left");
       ShowQuiet(cJSON_IsNumber(left) && left->valuedouble > 0 ? (int64_t)left->valuedouble : 0);
     } else if (!strcmp(type->valuestring, "ring_done")) {  // a ring (alarm, medicine, timer) was answered on another device or the phone

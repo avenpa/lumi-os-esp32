@@ -68,8 +68,7 @@ void McpServer::AddCommonTools() {
                 auto codec = board.GetAudioCodec();
                 codec->SetOutputVolume(properties["volume"].value<int>());
 #if CONFIG_LUMI_EYES
-                // set from the phone's page or by Lumi: the bar its own keys show, so whoever is by it sees why it got louder (12-01:
-                // the page showed "Volume 80" over its picture of the screen while the screen showed nothing)
+                // Set from the phone's page or by Lumi: show the level bar the device's own keys show, so whoever is nearby sees why it got louder.
                 lumi::ShowLevel(properties["volume"].value<int>());
 #endif
                 return true;
@@ -92,8 +91,7 @@ void McpServer::AddCommonTools() {
 
 #ifdef HAVE_LVGL
     [[maybe_unused]] auto display = board.GetDisplay();
-#if !CONFIG_LUMI_EYES  // Lumi's eyes are on black whatever the theme (LcdDisplay::SetTheme takes only its font): a light/dark tool changed nothing
-                      // a person could see, yet the page drew it as a setting and Lumi could say it had switched it (12-01)
+#if !CONFIG_LUMI_EYES  // eyes are always on black (SetTheme only changes the font), so a light/dark tool would change nothing visible
     if (display && display->GetTheme() != nullptr) {
         AddTool("self.screen.set_theme",
                 "Set the theme of the screen. The theme can be `light` or `dark`.",

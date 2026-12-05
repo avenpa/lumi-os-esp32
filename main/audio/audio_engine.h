@@ -37,8 +37,9 @@ public:
     virtual bool GetWakeWordOpus(std::vector<uint8_t>& opus) = 0;
     virtual const std::string& GetLastDetectedWakeWord() const = 0;
 
-    // Lumi: what hears its name. WakeModel(): "mn-en" / "mn-cn" (its name, MultiNet), "wakenet" (a fixed word of the assets: an
-    // update brought the app before its new assets), "" (none). ReloadWakeWords(): the name's phrases again (a new name or language).
+    // Lumi: what listens for the device's name. WakeModel(): "mn-en" / "mn-cn" (MultiNet name model), "wakenet" (a fixed
+    // word in the assets, used when an update installed the app before its new assets), "" (none). ReloadWakeWords():
+    // re-read the name's phrases (after a new name or language).
     virtual std::string WakeModel() const { return ""; }
     virtual bool ReloadWakeWords() { return false; }
 };

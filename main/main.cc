@@ -24,10 +24,10 @@ extern "C" void app_main(void)
         ret = nvs_flash_init();
     }
     ESP_ERROR_CHECK(ret);
-    lumi::BootlogStart();  // why the last run ended (said on the next update check), before anything else can crash
+    lumi::BootlogStart();  // record why the last run ended (reported on the next update check); first, before anything else can crash
 
 #ifdef LANG_MULTI
-    {   // the language picked for it last (its owner's, sent by the server: lumi/link.cc), before anything is shown or said
+    {   // the language picked last (sent by the server, see lumi/link.cc), before anything is shown or said
         Settings lumi("lumi", false);
         std::string lang = lumi.GetString("lang");
         if (!lang.empty() && !Lang::Use(lang.c_str())) ESP_LOGW(TAG, "language %s is not in this build", lang.c_str());

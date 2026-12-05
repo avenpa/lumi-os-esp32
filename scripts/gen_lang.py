@@ -173,10 +173,10 @@ def generate_header(lang_code, output_path):
     with open(output_path, 'w', encoding='utf-8') as f:
         f.write(content)
 
-# Lumi: one build with several languages, the one in use picked at run time
-# (Lang::Use, kept in NVS lumi/lang by the firmware). Lang::CODE, Lang::Strings::* and the language's Lang::Sounds::* are plain
-# variables that Use() points at the language's own: code that reads them is unchanged (const char*, std::string_view).
-# Their sounds are embedded under the names <lang>_<name>.ogg (main/CMakeLists.txt copies them so), e.g. _binary_ko_kr_0_ogg_start.
+# Lumi: one build with several languages, picked at run time (Lang::Use, kept in NVS lumi/lang). Lang::CODE,
+# Lang::Strings::* and the language's Lang::Sounds::* are plain variables that Use() points at the language's own, so
+# code reading them is unchanged (const char*, std::string_view). Sounds are embedded as <lang>_<name>.ogg
+# (main/CMakeLists.txt copies them under that name), e.g. _binary_ko_kr_0_ogg_start.
 MULTI_TEMPLATE = """// Auto-generated language config: {codes}, picked at run time (Lang::Use), {first} until then
 #pragma once
 

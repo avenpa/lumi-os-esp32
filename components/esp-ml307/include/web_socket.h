@@ -35,9 +35,9 @@ public:
     // Sends a Pong control frame; payload must be at most 125 bytes.
     bool SendPong(const void* data, size_t len);
     void Close();
-    // Lumi: the close code the peer sent (0: none, or the connection broke without one); valid inside OnDisconnected.
+    // Lumi: the close code the peer sent (0: none, or the connection broke without one). Valid inside OnDisconnected.
     int CloseCode() const { return close_code_; }
-    int HttpStatus() const { return http_status_; }  // the handshake's answer when it was not 101 (401: the token was refused), else 0
+    int HttpStatus() const { return http_status_; }  // HTTP status of the handshake response when it was not 101 (e.g. 401: token refused), else 0
 
     void OnConnected(std::function<void()> callback);
     void OnDisconnected(std::function<void()> callback);

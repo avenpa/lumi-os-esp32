@@ -1,6 +1,6 @@
-// Port of emo-robot lumi/face/eyes.cpp (expressions, springs, blink, gaze, brain) with the cairo
-// drawing replaced by a signed-distance renderer: every pixel's cover is computed from the shapes,
-// so edges are anti-aliased at any scale and only the eyes' box is touched each frame.
+// Eye engine for small screens: expressions, springs, blink, gaze and mood, drawn with a signed-distance
+// renderer. Every pixel's coverage is computed from the shapes, so edges are anti-aliased at any scale and only
+// the eyes' box is touched each frame.
 #include "eyes.h"
 
 #include <algorithm>
@@ -30,7 +30,7 @@ bool isExpr(const std::string& n) {
   for (auto* s : NAMES) if (n == s) return true;
   return false;
 }
-Expr expr(const std::string& n) {  // same values as the robot (expressions.js + eyes.cpp)
+Expr expr(const std::string& n) {  // expression parameters
   Expr e;
   if (n == "boot") { e.w = 90; e.gap = 30; e.h = 56; e.r = 1; }
   else if (n == "happy") { e.h = 66; e.lidBot = 0.52f; }
@@ -165,7 +165,7 @@ inline float distSeg(float px, float py, float ax, float ay, float bx, float by)
   return std::sqrt(ex * ex + ey * ey);
 }
 
-// A lower-case z and a question mark as strokes (the robot fills Pretendard Bold outlines).
+// A lower-case z and a question mark drawn as strokes.
 void glyphZ(Scene& sc, float px, float bx, float by, float a) {
   float xh = 0.55f * px, zw = 0.5f * px, lw = 0.15f * px;
   float p[] = {bx, by - xh, bx + zw, by - xh, bx, by, bx + zw, by};
@@ -292,10 +292,9 @@ Box Eyes::render(Target& out, const View& v) {
   };
 
   // Most of an eye is solid. Tiles of TxT pixels whose four corner pixels are fully inside one eye are filled
-  // without working out each pixel: an eye is the inside of a rounded rectangle under a straight lid line (both
-  // convex, so all pixels between the corners are inside too) and outside the lower lid's big circle (not convex,
-  // hence the 1 px margin: across a tile that circle bulges in by a small fraction of a pixel). Only the pixels
-  // near an edge go through the per-pixel path, which gives the same values as before.
+  // without per-pixel work: an eye is the inside of a rounded rectangle under a straight lid line (both convex, so
+  // everything between the corners is inside too) and outside the lower lid's big circle (not convex, hence the 1 px
+  // margin: across a tile that circle bulges in by a fraction of a pixel). Only pixels near an edge take the per-pixel path.
   constexpr int T = 8;
   const int ntx = (dirty.x1 - dirty.x0 + T - 1) / T;
   uint8_t solid[64];  // a 512 px wide dirty box at most
@@ -352,7 +351,7 @@ Box Eyes::render(Target& out, const View& v) {
   return dirty;
 }
 
-// ---- brain (brain.js) ----
+// ---- mood and idle behaviour ----
 static const float IDLE_SLEEPY = 120, IDLE_SLEEP = 300;
 static float clamp1(float x) { return std::max(-1.0f, std::min(1.0f, x)); }
 static const Clip C_SHAKE{2.5f, {{0, "dizzy"}}}, C_PET{2.2f, {{0, "relieved"}, {1.2f, "smile"}}},

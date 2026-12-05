@@ -1,9 +1,9 @@
-// Improv Wi-Fi over the USB serial console (https://www.improv-wifi.com/serial/, version 1): a browser that is
-// plugged into the board can ask who it is and hand it a Wi-Fi name and password. When the device is online
-// and has been through its first OTA check, the answer to "connect to Wi-Fi" is a URL: the page that adds this
-// device to the owner's Lumi (https://device.avenpa.com/x/<code>) or, if it is already added, its own page
-// (https://device.avenpa.com/d/<client id>). The packets share the console with ESP log lines; the reader skips
-// anything that is not an "IMPROV" packet and every packet goes out in one write.
+// Improv Wi-Fi over the USB serial console (https://www.improv-wifi.com/serial/, version 1): a browser connected
+// to the board can ask who it is and send it a Wi-Fi name and password. Once the device is online and has done its first
+// OTA check, the reply to "connect to Wi-Fi" is a URL: the page that adds the device to the user's Lumi
+// (https://device.avenpa.com/x/<code>) or, if already added, its own page (https://device.avenpa.com/d/<client id>).
+// Packets share the console with ESP log lines; the reader skips anything that is not an "IMPROV" packet, and each
+// packet is sent in a single write.
 #pragma once
 #include <atomic>
 #include <mutex>
@@ -14,9 +14,9 @@ namespace lumi {
 class Improv {
  public:
   static Improv& Get();
-  void Start();  // once, early: needs the console driver and nothing else
-  // After the OTA check: activation_url is the "add me" page while the device is not added yet (else empty);
-  // ota_url is the OTA address the device talks to (its origin gives the device page address).
+  void Start();  // call once, early: needs only the console driver
+  // Call after the OTA check. activation_url is the "add this device" page while the device is not added yet (else
+  // empty); ota_url is the OTA address in use, and its origin gives the device page address.
   void SetOta(const std::string& activation_url, const std::string& ota_url);
 
  private:
@@ -34,7 +34,7 @@ class Improv {
   bool Online();
   void SendUrlResult();
 
-  std::string url_;  // under url_mu_: the activation task sets it while this task reads it
+  std::string url_;  // set by the activation task, read by this task; guarded by url_mu_
   std::mutex url_mu_;
   std::string Url() { std::lock_guard<std::mutex> g(url_mu_); return url_; }
   std::atomic<bool> have_url_{false};
@@ -45,7 +45,7 @@ class Improv {
   bool hooked_ = false;
   std::atomic<int> auth_fail_{0}, no_ap_{0};
   bool started_ = false;
-  bool uart_ok_ = false, usb_ok_ = false;  // which console line has its driver (input read from each)
+  bool uart_ok_ = false, usb_ok_ = false;  // which console lines have a driver (input is read from each)
 };
 
 }  // namespace lumi

@@ -1,17 +1,19 @@
-// Lumi in QEMU (Espressif qemu-system-xtensa -M esp32s3): the bread-compact-wifi-lcd board as far as the firmware can tell,
-// for emulate.avenpa.com/esp. Same chip, same 240x320 screen size, same LVGL buffers (SpiLcdDisplay, 20 lines, one buffer,
-// RGB565 byte-swapped as for an ST7789). What QEMU has instead of the real parts:
-//   screen  a 240x320 framebuffer in PSRAM (RGB565, byte-swapped as the ST7789 takes it) that the emulator's host reads
-//           (lumi_fb, lumi_fb_seq: QMP memsave), behind a panel and a panel IO that take as long as the board's SPI bus would:
-//           40 MHz, 16 bits a pixel, one transfer at a time, done-callback when the bytes would have gone (as the SPI DMA does).
-//           So LVGL waits for the "bus" exactly as on the board, and the frame rate includes the transfer time. The copy into the
-//           framebuffer is the one thing the board doesn't do with its CPU (its DMA reads the buffer): a little extra CPU here.
-//           (QEMU's own virtual RGB panel crashed QEMU without a display backend and rejected some writes: not used.)
-//   network QEMU's Ethernet (open_eth, user networking: the host is 10.0.2.2) instead of Wi-Fi.
-//   sound   none: a codec that hands over silence and takes playback at the sample rate (blocking like I2S DMA), so the audio
-//           tasks run at their real pace. For tests it can bridge to the host instead (off unless the flash's NVS says so:
-//           namespace "qemu", key "audio" = a TCP port on 10.0.2.2): the host sends the microphone (16 kHz PCM) and a button,
-//           and gets what the speaker plays (24 kHz PCM). Frames: [type u8][length u16 LE][bytes]; 1 mic, 2 button, 3 speaker.
+// Lumi in QEMU (Espressif qemu-system-xtensa -M esp32s3): the bread-compact-wifi-lcd board as far as the firmware can
+// tell, for running it without hardware. Same chip, same 240x320 screen size, same LVGL buffers (SpiLcdDisplay, 20 lines,
+// one buffer, RGB565 byte-swapped as for an ST7789). What QEMU has instead of the real parts:
+//   screen   a 240x320 framebuffer in PSRAM (RGB565, byte-swapped as the ST7789 takes it) that the emulator host reads
+//            (lumi_fb, lumi_fb_seq: QMP memsave), behind a panel and panel IO that take as long as the board's SPI bus would:
+//            40 MHz, 16 bits a pixel, one transfer at a time, done-callback when the bytes would have gone (as SPI DMA does).
+//            So LVGL waits for the "bus" as on the board, and the frame rate includes the transfer time. The copy into the
+//            framebuffer is the one thing the board does not do with its CPU (its DMA reads the buffer), so the CPU load is
+//            slightly higher here. (QEMU's own virtual RGB panel crashed QEMU without a display backend and rejected some
+//            writes, so it is not used.)
+//   network  QEMU's Ethernet (open_eth, user networking: the host is 10.0.2.2) instead of Wi-Fi.
+//   sound    no hardware: a codec that returns silence and accepts playback at the sample rate (blocking like I2S DMA), so the
+//            audio tasks run at their real pace. For tests it can bridge to the host instead (off unless the flash's NVS says
+//            so: namespace "qemu", key "audio" = a TCP port on 10.0.2.2): the host sends the microphone (16 kHz PCM) and a
+//            button, and receives what the speaker plays (24 kHz PCM). Frames: [type u8][length u16 LE][bytes]; 1 mic,
+//            2 button, 3 speaker.
 // It prints "LUMIPERF ..." every 2 s: frames, SPI busy share, free CPU per core (FreeRTOS run-time stats).
 #include "board.h"
 #include "audio_codec.h"
@@ -48,7 +50,7 @@
 #define TAG "LumiQemu"
 
 // ---------- the screen: QEMU's panel, as slow as the board's SPI ----------
-// what the emulator's host reads (host/emu/esp-emu.mjs): the screen and a counter of changes to it
+// What the emulator host reads: the screen and a counter of changes to it.
 extern "C" {
 uint16_t* volatile lumi_fb __attribute__((used)) = nullptr;
 volatile uint32_t lumi_fb_seq __attribute__((used)) = 0;
@@ -97,7 +99,7 @@ esp_err_t PanelDraw(esp_lcd_panel_t* panel, int x1, int y1, int x2, int y2, cons
         for (int y = y1; y < y2; y++, src += x2 - x1) memcpy(&lumi_fb[y * DISPLAY_WIDTH + x1], src, (x2 - x1) * 2);
         lumi_fb_seq = lumi_fb_seq + 1;
     }
-    esp_err_t r = ESP_OK;  // the board's bus would take:
+    esp_err_t r = ESP_OK;  // what the board's bus would take:
     int64_t bytes = int64_t(x2 - x1) * (y2 - y1) * 2, us = SPI_SETUP_US + bytes * 8 * 1000000 / SPI_HZ;
     int64_t now = esp_timer_get_time(), start = p->busy_until > now ? p->busy_until : now;
     p->busy_until = start + us;
@@ -115,8 +117,8 @@ esp_err_t PanelGap(esp_lcd_panel_t*, int, int) { return ESP_OK; }
 void CountFrame(lv_event_t*) { s_frames++; }
 }  // namespace
 
-// The device's clock where the emulator's host can read it (QMP memsave of this symbol's address): host/emu/esp-emu.mjs pauses and
-// resumes QEMU so that this stays with the wall clock (QEMU runs -icount sleep=off: idle time is skipped, busy time is 4 ns an instruction).
+// The device's clock, readable by the emulator host (QMP memsave of this symbol's address). The host pauses and
+// resumes QEMU so this stays in step with the wall clock (QEMU runs with -icount sleep=off: idle time is skipped, busy time is 4 ns per instruction).
 extern "C" { volatile int64_t lumi_guest_us __attribute__((used)) = 0; }
 static void IRAM_ATTR GuestClockTick() { lumi_guest_us = esp_timer_get_time(); }
 
@@ -131,7 +133,7 @@ public:
         Settings q("qemu", false);
         port_ = q.GetInt("audio", 0);
         if (port_ > 0) {
-            // 10 s of microphone, kept in PSRAM (a 320 KB stream buffer from the FreeRTOS heap is internal RAM: it failed)
+            // 10 s of microphone, kept in PSRAM (a 320 KB stream buffer from the FreeRTOS heap would be internal RAM, and that allocation failed).
             const size_t n = in_rate * 2 * 10;
             static StaticStreamBuffer_t sb;
             auto* store = static_cast<uint8_t*>(heap_caps_malloc(n + 1, MALLOC_CAP_SPIRAM));
@@ -170,8 +172,8 @@ private:
                 while (RecvAll(s, h, 3)) {
                     size_t n = h[1] | (h[2] << 8);
                     if (n > sizeof buf || !RecvAll(s, buf, n)) break;
-                    // with the microphone off (asleep, no conversation) what the host says is not heard, as on a board: kept, it
-                    // poured in when the mic came on (the AFE's feed overflowed, and old words reached the server)
+                    // With the microphone off (asleep, no conversation) what the host sends is dropped, as on a real board. Keeping it
+                    // would flood the AFE feed when the mic came on, and old words would reach the server.
                     if (h[0] == 1 && self->input_enabled()) { xStreamBufferSend(self->mic_, buf, n & ~1u, pdMS_TO_TICKS(500)); self->last_rx_us_ = esp_timer_get_time(); }
                     else if (h[0] == 2) Application::GetInstance().ToggleChatState();
                 }
@@ -183,13 +185,13 @@ private:
         }
     }
     int Read(int16_t* dest, int samples) override {
-        // Whole blocks only: the host sends 20 ms at a time and this reads 10 ms; a block taken half there was padded with
-        // zeros, which put gaps of silence inside the words (Whisper then misheard them). While the host is sending, wait
-        // for the rest of the block (its arrival keeps the pace); with nothing coming, silence at the real pace.
+        // Whole blocks only: the host sends 20 ms at a time and this reads 10 ms; a half-delivered block padded with zeros
+        // put gaps of silence inside words and degraded speech recognition. While the host is sending, wait for the rest of
+        // the block (its arrival sets the pace); with nothing coming, return silence at the real pace.
         const size_t want = samples * 2;
         size_t got = 0;
-        // the host is talking (a frame came in the last 200 ms, or one is waiting): wait for it. Checking only for bytes waiting
-        // put 10 ms of silence in every time this read between two of its 20 ms frames: the words came out twice as long.
+        // The host is talking (a frame arrived in the last 200 ms, or one is waiting): wait for it. Checking only for waiting
+        // bytes inserted 10 ms of silence whenever this read fell between two 20 ms frames, stretching the words.
         if (mic_ && (xStreamBufferBytesAvailable(mic_) > 0 || esp_timer_get_time() - last_rx_us_ < 200000)) {
             const int64_t until = esp_timer_get_time() + 60000;
             while (got < want && esp_timer_get_time() < until)
@@ -209,7 +211,7 @@ private:
                 iovec v[2] = {{h, 3}, {(void*)(data + off), (size_t)n * 2}};
                 msghdr m = {}; m.msg_iov = v; m.msg_iovlen = 2;
                 int r = sendmsg(s, &m, MSG_DONTWAIT);
-                if (r != 3 + n * 2) { if (r > 0) shutdown(s, SHUT_RDWR); break; }  // cut mid-frame: start the line again
+                if (r != 3 + n * 2) { if (r > 0) shutdown(s, SHUT_RDWR); break; }  // cut mid-frame: restart the connection
                 off += n;
             }
         }
@@ -218,7 +220,7 @@ private:
     }
 };
 
-class NoBacklight : public Backlight {  // remembers the level, like the board's PWM backlight, so the page's brightness keys work
+class NoBacklight : public Backlight {  // remembers the level like the board's PWM backlight, so the page's brightness keys work
 public:
     void SetBrightnessImpl(uint8_t) override {}
 };
@@ -346,5 +348,5 @@ public:
 
 DECLARE_BOARD(LumiQemuBoard);
 
-// main/CMakeLists.txt links with --wrap=adc_calc_hw_calibration_code for this board: QEMU has no ADC to calibrate (it would wait forever)
+// main/CMakeLists.txt links with --wrap=adc_calc_hw_calibration_code for this board: QEMU has no ADC to calibrate (it would wait forever).
 extern "C" void __wrap_adc_calc_hw_calibration_code(int, int) {}

@@ -202,11 +202,11 @@ std::string Board::GetSystemInfoJson() {
     json += R"(},)";
 
     json += R"("board":)" + GetBoardJson() + ",";
-    {  // Lumi: which assets partition it has (the models, fonts): the server offers newer ones for this build (11-27)
+    {  // Lumi: report which assets partition is installed (models, fonts) so the server can offer newer ones for this build
         const std::string a = Assets::GetInstance().Identity();
         if (!a.empty()) json += R"("assets":{"chk":")" + a + R"("},)";
     }
-    json += R"("body":)" + lumi::Body::Get().Json();  // Lumi: what this robot is built into
+    json += R"("body":)" + lumi::Body::Get().Json();  // Lumi: what the device is built from
 
     // Close the JSON object
     json += R"(})";

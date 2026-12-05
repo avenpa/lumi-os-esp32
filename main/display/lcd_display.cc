@@ -22,8 +22,8 @@
 #define TAG "LcdDisplay"
 
 #if CONFIG_LUMI_EYES
-// Lumi's eyes are on black from the first frame (12-01, the emulator's boot): the panel was cleared to white and LVGL's own screen is light
-// grey, both lit for the ~70 ms until the face came up.
+// Eyes are drawn on black from the first frame: the panel clears to white and LVGL's default screen is light grey,
+// and both would be visible for the ~70 ms until the face is up.
 static constexpr uint16_t kPanelClear = 0x0000;
 static void LumiBlackScreen() {
     if (!lvgl_port_lock(0)) return;

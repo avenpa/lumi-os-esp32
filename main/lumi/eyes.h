@@ -1,6 +1,5 @@
-// Lumi eyes for small screens: the robot's eye engine (emo-robot lumi/face/eyes.cpp, same numbers and
-// order) with a tiny anti-aliased renderer instead of cairo. No ESP-IDF here, so the same file renders
-// on the host for screenshots (host/render.cc).
+// Eye engine for small screens (expressions, springs, blink, gaze, mood) with a small anti-aliased renderer.
+// No ESP-IDF dependency, so the same file can render on a host machine for screenshots.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -66,8 +65,8 @@ struct Clip {
   std::vector<std::pair<float, std::string>> steps;
 };
 
-// Mood and idle life (brain.js): events and spoken feelings nudge mood (v) and energy (e);
-// left alone it looks around, yawns, gets sleepy after 2 min and sleeps after 5.
+// Mood and idle behaviour: events and spoken feelings nudge mood (v) and energy (e); left alone, the eyes look
+// around, yawn, get sleepy after 2 min and sleep after 5.
 struct Brain {
   explicit Brain(Eyes& y);
   Eyes& eyes;

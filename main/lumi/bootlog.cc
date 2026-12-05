@@ -21,17 +21,17 @@
 
 namespace {
 constexpr uint32_t kMagic = 0x4c554d33;  // "LUM3"
-constexpr int kSafeAfter = 3;             // crashes in a row, each within kEarlyS of its start
+constexpr int kSafeAfter = 3;             // consecutive crashes, each within kEarlyS of start
 constexpr uint32_t kEarlyS = 300;
-constexpr uint32_t kCalmS = 600;          // this long up without a crash: the count starts over
+constexpr uint32_t kCalmS = 600;          // uptime after which the crash count resets
 
-// The run before this one, as it was a second before it ended (stamped once a second), and its crash (written by the panic handler).
+// The previous run as of its last once-a-second stamp, plus its crash details (written by the panic handler).
 struct Rec {
     uint32_t magic;
     uint32_t up_s;        // uptime at the last stamp
     uint32_t ram_free;    // free internal RAM then
-    uint32_t ram_min;     // the lowest free internal RAM of the run
-    uint32_t afe_stack;   // the audio task's stack never used (bytes); 0 = not known
+    uint32_t ram_min;     // lowest free internal RAM of the run
+    uint32_t afe_stack;   // the audio task's minimum free stack (bytes); 0 = unknown
     uint32_t psram_free;
     uint8_t state;        // DeviceState
     uint8_t crashed;      // 1: the fields below are this run's crash
@@ -95,7 +95,7 @@ const char* StateName(uint8_t s) {
     }
 }
 
-// A header value: printable ASCII, no quotes or semicolons that would read as structure.
+// Header values: printable ASCII, no quotes or semicolons.
 void Clean(char* s, size_t n) {
     for (size_t i = 0; i < n && s[i]; i++) {
         const unsigned char c = s[i];
@@ -118,7 +118,7 @@ void Stamp(void*) {
                  StateName(s_rec.state), (unsigned)s_rec.ram_free, (unsigned)s_rec.ram_min, (unsigned)s_rec.afe_stack,
                  (unsigned)(s_rec.psram_free / 1024));
     }
-    if (s_crashes > 0 && s_rec.up_s >= kCalmS) {  // calm for 10 minutes: the crashes before don't count any more
+    if (s_crashes > 0 && s_rec.up_s >= kCalmS) {  // calm long enough: earlier crashes no longer count
         s_crashes = 0;
         Settings("lumi", true).SetInt("crash_n", 0);
         ESP_LOGI(TAG, "up %u s without a crash: the count starts over", (unsigned)s_rec.up_s);
@@ -126,8 +126,8 @@ void Stamp(void*) {
 }
 }  // namespace
 
-// Every panic (a fault, abort() and failed asserts, a stack overflow, the interrupt watchdog) goes through esp_panic_handler,
-// which prints it to the serial port and restarts. Before that: what it was, into RTC memory, for the next boot to say.
+// Every panic (fault, abort(), failed assert, stack overflow, interrupt watchdog) goes through esp_panic_handler.
+// Wrap it to save the details to RTC memory for the next boot before the default handler prints and restarts.
 extern "C" void __real_esp_panic_handler(panic_info_t* info);
 extern "C" void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t* info) {
     s_rec.crashed = 1;
@@ -145,7 +145,7 @@ extern "C" void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t* info) {
         s_rec.ra = f->a0;
     }
 #endif
-    // The words may be in flash: panicHandler turned its cache back on before this (panic_enable_cache). Last, after the numbers above.
+    // The strings may live in flash; panicHandler re-enables the cache before this runs (panic_enable_cache).
     TaskHandle_t t = xTaskGetCurrentTaskHandleForCore(info->core);
     const char* n = t ? pcTaskGetName(t) : nullptr;
     if (n) strlcpy(s_rec.task, n, sizeof(s_rec.task));
@@ -158,7 +158,7 @@ namespace lumi {
 
 void BootlogStart() {
     const esp_reset_reason_t r = esp_reset_reason();
-    // RTC memory keeps the record over a crash, a watchdog and a restart; after a power cut it is noise (the magic says which)
+    // RTC memory survives a crash, a watchdog reset and a restart; after a power cut it is noise (the magic tells them apart).
     const bool kept = s_rec.magic == kMagic && r != ESP_RST_POWERON;
     const bool crash = r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT ||
                        r == ESP_RST_BROWNOUT || r == ESP_RST_CPU_LOCKUP;
@@ -167,7 +167,7 @@ void BootlogStart() {
     {
         Settings s("lumi", true);
         const int was = s.GetInt("crash_n", 0);
-        // a crash soon after its start counts; a restart of its own (an update, new models) leaves the count; anything else ends it
+        // A crash soon after boot counts; a deliberate restart (update, new models) keeps the count; anything else resets it.
         s_crashes = crash && early ? was + 1 : (r == ESP_RST_SW ? was : 0);
         if (s_crashes != was) s.SetInt("crash_n", s_crashes);
     }

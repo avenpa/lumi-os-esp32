@@ -22,8 +22,8 @@
 #if CONFIG_ESP_CONSOLE_UART
 #include <driver/uart.h>
 #endif
-// UART console with the chip's own USB as the second one (the S3 boards' default): a board plugged in by its native USB
-// port only reaches us there. Its output already goes both ways (stdout); the input is read from both too.
+// UART console plus the chip's native USB as a second one (the default on S3 boards): a board plugged in by its
+// native USB port is only reachable there. Output already goes to both (stdout); input is read from both too.
 #define LUMI_IMPROV_USB (CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG || (CONFIG_ESP_CONSOLE_UART && CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG))
 #if LUMI_IMPROV_USB
 #include <driver/usb_serial_jtag.h>
@@ -69,9 +69,9 @@ void Improv::Start() {
   ESP_LOGI(TAG, "no serial console on this board: no Improv");
   return;
 #endif
-  // Packets are binary and go out through stdout, which turned every 0x0A byte into "\r\n" (LIBC_STDOUT_LINE_ENDING_CRLF):
-  // a checksum, a length or a byte of 10 (1 packet in 256 by the checksum alone) arrived broken and the browser dropped it.
-  // Log lines end in a bare "\n" from here on, which serial monitors and the installer's log show the same.
+  // Packets are binary and go out through stdout, which would turn every 0x0A byte into "\r\n"
+  // (LIBC_STDOUT_LINE_ENDING_CRLF) and corrupt checksums and lengths. Log lines therefore end in a bare "\n",
+  // which serial monitors and the installer's log display the same way.
 #if CONFIG_ESP_CONSOLE_UART
   uart_vfs_dev_port_set_tx_line_endings(CONFIG_ESP_CONSOLE_UART_NUM, ESP_LINE_ENDINGS_LF);
 #endif
@@ -86,7 +86,7 @@ void Improv::Entry(void* self) { static_cast<Improv*>(self)->Task(); }
 
 int Improv::Read(uint8_t* buf, int max, int ms) {
 #if CONFIG_ESP_CONSOLE_UART && LUMI_IMPROV_USB
-  // both lines, a short look at each until one has bytes or the time is up
+  // poll each line briefly until one has bytes or the time is up
   const int64_t until = esp_timer_get_time() + (int64_t)ms * 1000;
   do {
     int n = uart_ok_ ? uart_read_bytes((uart_port_t)CONFIG_ESP_CONSOLE_UART_NUM, buf, max, pdMS_TO_TICKS(10)) : 0;
@@ -105,7 +105,7 @@ int Improv::Read(uint8_t* buf, int max, int ms) {
 #endif
 }
 
-// One fwrite = one piece of the stdout stream: a log line cannot land in the middle of a packet.
+// One fwrite is one piece of the stdout stream, so a log line cannot land in the middle of a packet.
 void Improv::Write(const uint8_t* data, size_t n) {
   fwrite(data, 1, n, stdout);
   fflush(stdout);
@@ -163,13 +163,13 @@ static std::string DeviceName() {
 bool Improv::Online() {
   auto& wm = WifiManager::GetInstance();
   if (wm.IsInitialized()) return wm.IsConnected();
-  auto s = Application::GetInstance().GetDeviceState();  // a board without Wi-Fi (Ethernet, modem): online once it left setup
+  auto s = Application::GetInstance().GetDeviceState();  // a board without Wi-Fi (Ethernet, modem) counts as online once it leaves setup
   return s != kDeviceStateStarting && s != kDeviceStateWifiConfiguring && s != kDeviceStateUnknown && s != kDeviceStateFatalError;
 }
 
 void Improv::SetOta(const std::string& activation_url, const std::string& ota_url) {
   std::string u = activation_url;
-  if (u.empty()) {  // already added: the device's own page, on the same host the OTA talks to
+  if (u.empty()) {  // already added: the device's own page, on the same host the OTA uses
     size_t scheme = ota_url.find("://");
     size_t end = scheme == std::string::npos ? std::string::npos : ota_url.find('/', scheme + 3);
     std::string origin = scheme == std::string::npos ? "" : ota_url.substr(0, end);
@@ -236,7 +236,7 @@ void Improv::Provision(const std::string& ssid, const std::string& password) {
   SendState(kStateProvisioning);
   pending_ = false;
   auto& wm = WifiManager::GetInstance();
-  if (!wm.IsInitialized()) {  // not a Wi-Fi board: nothing to connect; say where the device page is once the OTA check is done
+  if (!wm.IsInitialized()) {  // not a Wi-Fi board: nothing to connect; report the device page once the OTA check is done
     SendState(Online() ? kStateProvisioned : kStateReady);
     if (Online()) { pending_ = true; pending_cmd_ = kCmdWifi; pending_until_us_ = esp_timer_get_time() + 40LL * 1000000; }
     else SendError(kErrConnect);
@@ -257,8 +257,7 @@ void Improv::Provision(const std::string& ssid, const std::string& password) {
   }
   auth_fail_ = 0;
   no_ap_ = 0;
-  // AddSsid replaces the password of a network it already knows: keep the old one to put back if this one fails
-  // (a mistyped password for the home Wi-Fi used to delete the working entry with it)
+  // AddSsid replaces the password of a network it already knows: keep the old one to restore if this one fails.
   bool known = false;
   std::string old_password;
   for (auto& e : SsidManager::GetInstance().GetSsidList()) if (e.ssid == ssid) { known = true; old_password = e.password; break; }
@@ -282,7 +281,7 @@ void Improv::Provision(const std::string& ssid, const std::string& password) {
         if (list[i].ssid == ssid) { SsidManager::GetInstance().RemoveSsid(i); break; }
       }
     }
-    if (!SsidManager::GetInstance().GetSsidList().empty()) { wm.StopStation(); wm.StartStation(); }  // back to the networks it knew
+    if (!SsidManager::GetInstance().GetSsidList().empty()) { wm.StopStation(); wm.StartStation(); }  // go back to the previously known networks
     SendError(kErrConnect);
     SendState(kStateReady);
     return;
@@ -310,7 +309,7 @@ void Improv::Task() {
   for (;;) {
     uint8_t b[64];
     int got = Read(b, sizeof(b), 100);
-    if (got < 0) { vTaskDelay(pdMS_TO_TICKS(100)); got = 0; }  // a driver error returns at once: don't spin
+    if (got < 0) { vTaskDelay(pdMS_TO_TICKS(100)); got = 0; }  // a driver error returns immediately: don't spin
     if (pending_) {
       if (have_url_) SendUrlResult();
       else if (esp_timer_get_time() > pending_until_us_) SendUrlResult();

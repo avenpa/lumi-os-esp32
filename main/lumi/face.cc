@@ -20,7 +20,7 @@ namespace lumi {
 
 Face* Face::active = nullptr;
 
-// Emotion names the server may send (xiaozhi's set) -> Lumi's expressions. Lumi names pass through.
+// Emotion names the server may send (xiaozhi's set) mapped to Lumi's expressions; Lumi names pass through.
 static std::string mapEmotion(const char* e) {
   if (!e || !*e) return "";
   std::string n = e;
@@ -30,7 +30,7 @@ static std::string mapEmotion(const char* e) {
       {"laughing", "laugh"}, {"funny", "laugh"}, {"silly", "laugh"}, {"crying", "cry"}, {"loving", "love"}, {"kissy", "love"},
       {"embarrassed", "shy"}, {"shocked", "scared"}, {"thinking", "think"}, {"winking", "wink"}, {"cool", "proud"},
       {"relaxed", "relieved"}, {"delicious", "happy"}, {"confident", "determined"},
-      // the firmware's own alerts (xiaozhi icon names): errors look worried, downloads think
+      // The firmware's own alert icon names: errors look worried, downloads look like thinking.
       {"warning", "worried"}, {"cancel", "worried"}, {"cloud_off", "worried"}, {"download", "think"}, {"cloud_download", "think"}};
   for (auto& m : M) if (n == m.from) return m.to;
   return "";
@@ -39,7 +39,7 @@ static std::string mapEmotion(const char* e) {
 Face::Face(lv_obj_t* screen, int width, int height, bool mono, const lv_font_t* font)
     : brain_(eyes_), font_(font), mono_(mono), w_(width), h_(height) {
   active = this;
-  ESP_LOGI(TAG, "screen %dx%d up", width, height);  // the installer page reads the boot log for this
+  ESP_LOGI(TAG, "screen %dx%d up", width, height);  // the web installer reads the boot log for this line
   lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
   lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
   lv_obj_set_style_pad_all(screen, 0, 0);
@@ -68,7 +68,7 @@ Face::Face(lv_obj_t* screen, int width, int height, bool mono, const lv_font_t* 
     lv_canvas_set_buffer(canvas_, buf_, width, height, LV_COLOR_FORMAT_RGB565);
     target_.kind = Target::RGB565; target_.buf = buf_; target_.stride = width;
   }
-  target_.setColor(0xb4, 0xb9, 0xbf);  // eye grey, the robot's colour
+  target_.setColor(0xb4, 0xb9, 0xbf);  // eye grey
   lv_obj_set_pos(canvas_, 0, 0);
 
   text_ = lv_label_create(screen);
@@ -114,7 +114,7 @@ void Face::Frame() {
   if (tt > 1700000000) { struct tm lt; localtime_r(&tt, &lt); brain_.night = lt.tm_hour >= 22 || lt.tm_hour < 6; }
 
   bool listening = state_ == kDeviceStateListening, speaking = state_ == kDeviceStateSpeaking;
-  if (speaking) override_left_ = std::max(override_left_, 1.2f);  // keep the reply's face while it talks
+  if (speaking) override_left_ = std::max(override_left_, 1.2f);  // keep the reply's face while speaking
   if (base_left_ > 0 && (base_left_ -= dt) <= 0) brain_.base.clear();
   if (thinking_ && (think_left_ -= dt) <= 0) thinking_ = false;
   if (sleeping_) Show("sleep");
@@ -127,7 +127,7 @@ void Face::Frame() {
 
   eyes_.swell += (((listening || web_type_left_ > 0) && !thinking_ && web_think_left_ <= 0 ? 1.0f : 0.0f) - eyes_.swell) * std::min(1.0f, dt * 8);
   bool playing = speaking && !Application::GetInstance().GetAudioService().IsPlaybackIdle();
-  if (playing) {  // syllable-like beat while the voice plays (the robot follows the voice level)
+  if (playing) {  // syllable-like beat while the voice plays
     talk_t_ += dt;
     float b = 0.5f + 0.5f * std::sin(talk_t_ * 2 * 3.14159f * 4.4f);
     eyes_.talk = b * (0.55f + 0.45f * std::fabs(std::sin(talk_t_ * 1.9f)));
@@ -147,14 +147,13 @@ void Face::Frame() {
 
 void Face::Emotion(const char* name) {
   std::string e = mapEmotion(name);
-  if (e.empty()) {  // "neutral": the reply has no feeling, so the last one stops being the resting face
+  if (e.empty()) {  // "neutral": the reply has no feeling, so the previous one stops being the resting face
     if (name && *name) { brain_.base.clear(); base_left_ = 0; }
     return;
   }
-  ESP_LOGI(TAG, "feel %s", e.c_str());  // the face's feeling, for the log (tests read it)
+  ESP_LOGI(TAG, "feel %s", e.c_str());  // logged so tests can read it
   brain_.feel(e);
-  // The brain keeps the feeling as its resting face for a while after the reply, not for good: one sad or angry answer
-  // stayed the idle face until it got sleepy (2 min), and came back at the next wake word.
+  // The brain keeps the feeling as the resting face for a while after the reply, not indefinitely.
   brain_.base = e == "think" ? "" : e;
   base_left_ = brain_.base.empty() ? 0 : 25.0f;
   override_ = e;
@@ -168,9 +167,9 @@ void Face::Message(const char* role, const char* content) {
   if (r == "user" && !c.empty()) { thinking_ = true; think_left_ = 30.0f; brain_.wake(); return; }
   if (r == "assistant") { thinking_ = false; return; }
   if (r != "system" || !text_) return;
-  if (qr_card_) { held_text_ = c; return; }  // the QR card has its own words; this one waits
+  if (qr_card_) { held_text_ = c; return; }  // the QR card has its own text; this one waits
   bool on = !c.empty();
-  if (on && h_ < 100) {  // 128x64: whole lines only, "..." where it ends (a 60-character alert wrapped to 4+ lines and lost its first ones off the top)
+  if (on && h_ < 100) {  // 128x64: whole lines only, "..." where it ends
     const lv_font_t* f = lv_obj_get_style_text_font(text_, LV_PART_MAIN);
     const int lh = std::max(8, (int)(f ? lv_font_get_line_height(f) : 16));
     lv_label_set_long_mode(text_, LV_LABEL_LONG_MODE_DOTS);
@@ -181,7 +180,7 @@ void Face::Message(const char* role, const char* content) {
   if (on == text_on_) return;
   text_on_ = on;
   if (on) lv_obj_remove_flag(text_, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(text_, LV_OBJ_FLAG_HIDDEN);
-  if (h_ < 100) {  // tiny screens (128x64 OLED): the words take the whole screen for a while
+  if (h_ < 100) {  // tiny screens (128x64 OLED): text takes the whole screen for a while
     hidden_ = on;
     memset(target_.kind == Target::MONO1 ? buf_ + 8 : buf_, 0, target_.kind == Target::MONO1 ? (size_t)target_.rowBytes * h_ : (size_t)w_ * h_ * 2);
     lv_obj_invalidate(canvas_);
@@ -201,9 +200,9 @@ void Face::Quiet(int64_t ms) { quiet_until_us_ = ms > 0 ? esp_timer_get_time() +
 void Face::Resay(const char* was, const char* now) {
   if (!was || !now || !*now) return;
   if (qr_card_) { if (held_text_ == was) held_text_ = now; return; }
-  if (!text_on_ || !text_ || strcmp(lv_label_get_text(text_), was) != 0) return;  // something else is said there now: left alone
+  if (!text_on_ || !text_ || strcmp(lv_label_get_text(text_), was) != 0) return;  // something else is shown there now: leave it
   Message("system", now);
-  Layout();  // it may wrap to another number of lines
+  Layout();  // it may wrap to a different number of lines
 }
 
 void Face::Layout() {
@@ -211,14 +210,14 @@ void Face::Layout() {
     view_ = View::fit(w_, qr_band_);
     view_.oy += qr_top_;
   } else if (text_on_) {
-    // eyes move up to make room for the words; an update's bar at the top keeps them below it
+    // Eyes move up to make room for text; an update bar at the top keeps them below it.
     const int top = pill_ && pill_left_ < 0 ? lv_obj_get_y(pill_) + lv_obj_get_height(pill_) + std::max(4, h_ / 40) : 0;
     view_ = View::fit(w_, h_ * 62 / 100 - top);
     view_.oy = top > 0 ? view_.oy + top : std::max(0.0f, view_.oy - h_ * 0.02f);
   } else {
     view_ = View::fit(w_, h_);
   }
-  view_.W = w_; view_.H = h_;  // clear and clip against the whole screen, not the eyes' area
+  view_.W = w_; view_.H = h_;  // clear and clip against the whole screen, not just the eye area
 }
 
 void Face::SetFont(const lv_font_t* font) {
@@ -245,7 +244,7 @@ bool Face::Qr(const char* data, const char* line1, const char* line2, const char
   static uint8_t qr[lumiqr_BUFFER_LEN_FOR_VERSION(8)], tmp[lumiqr_BUFFER_LEN_FOR_VERSION(8)];
   if (!lumiqr_encodeText(data, tmp, qr, lumiqr_Ecc_LOW, 1, 8, lumiqr_Mask_AUTO, true)) return false;
   const int n = lumiqr_getSize(qr);
-  const bool tiny = h_ < 100;  // 128x64 OLED and bar screens: the card on the left, words on the right
+  const bool tiny = h_ < 100;  // 128x64 OLED and bar screens: card on the left, text on the right
   int quiet = 2, scale = 0, band = 0, gap = std::max(4, h_ / 30);
   if (tiny) {
     scale = (h_ - 4) / (n + 2 * quiet);
@@ -253,11 +252,11 @@ bool Face::Qr(const char* data, const char* line1, const char* line2, const char
     if (scale < 2) return false;  // one pixel per module is too small for a phone camera
   }
   QrHide();
-  if (pill_left_ > 0) PillHide();  // a line notice from before ("connected") would sit on the small eyes
+  if (pill_left_ > 0) PillHide();  // hide a line notice that would sit on the small eyes
   lv_obj_t* scr = lv_obj_get_parent(canvas_);
   const lv_color_t c1 = mono_ ? lv_color_white() : lv_color_hex(0xeceef0), c2 = mono_ ? lv_color_white() : lv_color_hex(0x9ba1a8);
   const bool has2 = line2 && *line2;
-  int card = 0, tw = w_ - std::max(8, w_ / 20);  // 228 of 240: "Scan to add me to your Lumi" (216 px) left "Lumi" alone on a second line at 90% (12-01)
+  int card = 0, tw = w_ - std::max(8, w_ / 20);  // leave margin so "Scan to add me to your Lumi" fits on one line
   if (tiny) {
     card = (n + 2 * quiet) * scale;
     tw = w_ - (h_ - card) / 2 * 2 - card - 4;
@@ -269,11 +268,11 @@ bool Face::Qr(const char* data, const char* line1, const char* line2, const char
   if (tiny && h1 + h2 + 2 > h_) { lv_obj_add_flag(qr_line1_, LV_OBJ_FLAG_HIDDEN); h1 = 0; }  // the name/code matters most
   const int words = h1 + (h2 ? 2 + h2 : 0);
   if (!tiny) {
-    // The biggest card that still leaves the eyes a band of at least 18% of the screen; without room
-    // for eyes, the biggest card that fits over the words.
+    // Biggest card that still leaves the eyes a band of at least 18% of the screen; if there is no room for eyes,
+    // the biggest card that fits over the text.
     const int need = std::max(30, h_ * 18 / 100);
     const int best = std::min(w_ * 80 / 100, h_ - words - gap * 3) / (n + 2 * quiet);
-    // The QR comes first: the eyes only get in at the biggest scale or one step below it (never under 4 px).
+    // The QR comes first: eyes only fit at the biggest scale or one step below it (never under 4 px).
     for (scale = std::min(best, std::min(w_ * 80 / 100, h_ * 64 / 100) / (n + 2 * quiet)); scale >= std::max(4, best - 1); scale--) {
       band = h_ - scale * (n + 2 * quiet) - words - gap * 4;
       if (band >= need) break;
@@ -321,7 +320,7 @@ bool Face::Qr(const char* data, const char* line1, const char* line2, const char
     lv_obj_set_pos(qr_line2_, (w_ - tw) / 2, cy + card + gap + h1 + 2);
     qr_band_ = band; qr_top_ = y0;
   }
-  if (!qr_band_) {  // no eyes: the card and the words take the screen
+  if (!qr_band_) {  // no eyes: the card and text take the screen
     hidden_ = true;
     memset(target_.kind == Target::MONO1 ? buf_ + 8 : buf_, 0, target_.kind == Target::MONO1 ? (size_t)target_.rowBytes * h_ : (size_t)w_ * h_ * 2);
     lv_obj_invalidate(canvas_);
@@ -359,7 +358,7 @@ void Face::Web(const std::string& what, const std::string& mood) {
     web_type_left_ = 6.0f;  // again within 6 s: another 6 s
     web_think_left_ = 0;
     override_left_ = 0;
-    Look(0.0f, 0.12f);  // toward whoever sits in front of it
+    Look(0.0f, 0.12f);  // toward whoever is in front of it
     look_left_ = 6.0f;
   } else if (what == "thinking") {
     web_think_left_ = 60.0f;
@@ -389,15 +388,15 @@ void Face::State(int s) {
     QrHide();  // setup is over
   if (s == kDeviceStateListening || s == kDeviceStateSpeaking) { brain_.wake(); sleeping_ = false; }
   if (s == kDeviceStateSpeaking || s == kDeviceStateIdle) thinking_ = false;
-  if (s != kDeviceStateIdle) web_type_left_ = web_think_left_ = 0;  // a conversation, setup or an update has the face
+  if (s != kDeviceStateIdle) web_type_left_ = web_think_left_ = 0;  // a conversation, setup or an update owns the face
   if (s == kDeviceStateIdle && override_left_ > 1.5f) override_left_ = 1.5f;
   if (s == kDeviceStateFatalError) { override_ = "sad"; override_left_ = 1e9f; }
-  if (s == kDeviceStateIdle && pill_left_ > 1.5f) pill_left_ = 1.5f;  // "connected to ...": ready now, so not for 30 s
+  if (s == kDeviceStateIdle && pill_left_ > 1.5f) pill_left_ = 1.5f;  // "connected to ...": ready now, no need to keep it for 30 s
 }
 
 void Face::Sleep(bool on) {
-  // The stock screen clears its system line when it goes to sleep; without that an alert stayed up through the sleep
-  // (and on the 128x64 screen, where words take the whole screen, the eyes never came back until the next message).
+  // The stock screen clears its system line when going to sleep; without that, an alert stayed up through sleep and,
+  // on the 128x64 screen where text takes the whole screen, the eyes never came back.
   if (on) Message("system", "");
   sleeping_ = on;
   if (!on) brain_.wake();
@@ -441,7 +440,7 @@ void Face::Pill(bool bar) {
 
     pill_text_ = lv_label_create(pill_);
     if (font_) lv_obj_set_style_text_font(pill_text_, font_, 0);
-    lv_obj_set_style_text_align(pill_text_, LV_TEXT_ALIGN_CENTER, 0);  // a line that wraps ("Connecting to <a long Wi-Fi name>...") stays centred in its pill
+    lv_obj_set_style_text_align(pill_text_, LV_TEXT_ALIGN_CENTER, 0);  // keep a wrapped line (e.g. a long Wi-Fi name) centred
     lv_obj_set_style_text_color(pill_text_, mono_ ? lv_color_white() : lv_color_hex(0xc9cdd2), 0);
     lv_obj_align(pill_, LV_ALIGN_TOP_MID, 0, tiny ? 2 : std::max(6, h_ / 18));
   }
@@ -453,7 +452,7 @@ void Face::Pill(bool bar) {
   } else {
     lv_obj_add_flag(pill_bar_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_width(pill_, LV_SIZE_CONTENT);
-    if (tiny) {  // one line that rolls: two would cover the whole face
+    if (tiny) {  // one line that scrolls: two lines would cover the face
       lv_label_set_long_mode(pill_text_, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
       lv_obj_set_width(pill_text_, w_ - 16);
     } else {
@@ -473,11 +472,11 @@ void Face::PillHide() {
 
 void Face::Notify(const char* text, int ms) {
   if (!canvas_ || !text || !*text) return;
-  if (pill_left_ < 0) return;  // an update's progress stays
-  if (qr_card_) return;         // setup screens say what matters on the card (seen: "connected" over the small eyes)
+  if (pill_left_ < 0) return;  // progress stays up
+  if (qr_card_) return;         // setup screens put their text on the card
   Pill(false);
   lv_label_set_text(pill_text_, text);
-  // while it is still starting (Wi-Fi, the server) a line stays until the next one; later ones are a glance
+  // While starting (Wi-Fi, server) a line stays until the next one; later ones are only a glance.
   const int cap = state_ == kDeviceStateStarting || state_ == kDeviceStateWifiConfiguring ? 30000 : 4000;
   pill_left_ = std::min(std::max(ms, 800), cap) / 1000.0f;
 }

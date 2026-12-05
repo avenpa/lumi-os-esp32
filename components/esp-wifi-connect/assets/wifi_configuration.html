@@ -6,8 +6,8 @@
 <meta name="color-scheme" content="light dark">
 <title>Lumi Wi-Fi</title>
 <style>
-/* Lumi's Wi-Fi setup, opened by the phone that scanned the QR on the device (no internet here: system fonts only).
-   One column like the Lumi web's settings sheet: rows on the page with hairlines, no boxes; grey only; the eyes on black. */
+/* Lumi's Wi-Fi setup page, opened by the phone that scanned the QR on the device. There is no internet at this point,
+   so only system fonts are used. Single column: rows separated by hairlines, no boxes, grey only. */
 :root {
   --bg: #f4f5f6; --text: #1b1d20; --muted: #6b7178; --line: #dfe2e5; --field: #e9ebed;
   --btn: #2a2d31; --btn-text: #f4f5f6; --eye: #b4b9bf;
@@ -47,11 +47,11 @@ svg { display: block; }
 .pill.on { background: var(--field); border-color: var(--field); color: var(--muted); cursor: default; }
 .msg { font-size: 14px; color: var(--muted); margin: 0; }
 .msg:empty { display: none; }
-.msg.bad { color: var(--text); font-weight: 600; } /* grey only (Lumi): a problem is said in the text colour, bolder */
+.msg.bad { color: var(--text); font-weight: 600; } /* errors use the text colour, bolder, instead of a colour */
 .note { font-size: 13px; color: var(--muted); margin: 10px 2px 0; }
 .empty { color: var(--muted); padding: 16px 2px; border-bottom: 1px solid var(--line); margin: 0; }
 button:focus-visible, input:focus-visible { outline: 2px solid var(--muted); outline-offset: 2px; }
-.field input:focus-visible { outline: none; } /* the field shows the focus ring */
+.field input:focus-visible { outline: none; } /* the field itself shows the focus ring */
 [hidden] { display: none !important; }
 </style>
 </head>
@@ -134,7 +134,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--muted); out
     if (!open) return;
     open.form.remove(); open.row.setAttribute("aria-expanded", "false"); open = null;
   }
-  // The password (or the name too, for one not on the list) under the row that was tapped.
+  // Show the password field (plus the name field for a network not on the list) under the tapped row.
   function form(row, ssid, secured) {
     if (busy) return;
     var same = open && open.row === row;
@@ -171,7 +171,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--muted); out
 
   function draw() {
     var list = $("list");
-    if (open && open.row.id !== "other") return; // rows don't move under someone typing a password
+    if (open && open.row.id !== "other") return; // keep rows still while someone types a password
     list.textContent = "";
     if (!aps.length) { var p = document.createElement("p"); p.className = "empty"; p.textContent = T.none; list.appendChild(p); return; }
     aps.forEach(function (ap) {
@@ -224,7 +224,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--muted); out
       var m = $("advMsg"), b = $("advSave");
       b.disabled = true; b.textContent = T.saving; m.className = "msg"; m.textContent = "";
       fetch("/advanced/submit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ota_url: $("ota").value.trim() }) })
-        .then(function (r) { return r.ok ? r.json() : { success: false }; }) // a bad address comes back as a 400 with plain text
+        .then(function (r) { return r.ok ? r.json() : { success: false }; }) // a bad address comes back as a 400 with plain text, not JSON
         .then(function (j) { m.textContent = j && j.success ? T.savedOk : T.saveBad; m.className = j && j.success ? "msg" : "msg bad"; })
         .catch(function () { m.textContent = T.lost; m.className = "msg bad"; })
         .then(function () { b.disabled = false; b.textContent = T.save; });

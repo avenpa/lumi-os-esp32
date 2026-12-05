@@ -23,7 +23,7 @@
 
 #define TAG "WifiConfigurationAp"
 
-// Lumi: a network name in JSON as text (a name with a quote or a backslash broke the whole list before)
+// Lumi: put a network name into JSON as escaped text (a quote or backslash in a name used to break the whole list)
 static std::string JsonText(const char* s) {
     std::string out;
     for (const unsigned char* p = (const unsigned char*)s; *p; ++p) {

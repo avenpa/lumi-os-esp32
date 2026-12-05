@@ -85,7 +85,7 @@ std::unique_ptr<Http> Ota::SetupHttp() {
     http->SetHeader("User-Agent", user_agent);
     http->SetHeader("Accept-Language", Lang::CODE);
     http->SetHeader("Content-Type", "application/json");
-    // Lumi (0.0.3): why it last restarted (lumi/bootlog.h); the server's request log keeps it, so a board that crashes is seen
+    // Lumi: why the device last restarted (lumi/bootlog.h), so a board that keeps crashing is visible to the server.
     if (!lumi::BootReport().empty()) http->SetHeader("Lumi-Boot", lumi::BootReport());
 
     return http;
@@ -281,8 +281,8 @@ NetworkResult<> Ota::CheckVersion() {
         ESP_LOGW(TAG, "No firmware section found!");
     }
 
-    // Lumi: newer models for this build (the server compared the "assets" this device said it has, 11-27): fetched on the next boot.
-    // 0.0.2: its name model (MultiNet) comes this way to a board whose assets had only "Hi ESP" (12-01)
+    // Lumi: newer models for this build. The server compares the "assets" identity this device reported; the files are
+    // fetched on the next boot. This is how a board whose assets only had "Hi ESP" receives the MultiNet name model.
     assets_url_.clear();
     cJSON *assets = cJSON_GetObjectItem(root, "assets");
     if (cJSON_IsObject(assets)) {

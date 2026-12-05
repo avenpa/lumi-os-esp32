@@ -82,8 +82,8 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         }
     }
     if (lumi::SafeBoot()) {
-        // Lumi (0.0.3): the last boots crashed one after another soon after starting (lumi/bootlog.cc): no wake model this time.
-        // It still talks by its button and the phone, and its next update check says so.
+        // Lumi: recent boots crashed one after another soon after starting (see lumi/bootlog.cc), so skip the wake model
+        // this time. The device still works by button and from the phone.
         ESP_LOGW(TAG, "safe boot: no wake word model");
         wakenet_model_name = nullptr;
         multinet_model_name = nullptr;
@@ -235,8 +235,8 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         return false;
     }
 
-    // Lumi (0.0.3): with the name model, on the second core: its detect() holds that core's scheduler (custom_wake_word.cc), and the
-    // first has Wi-Fi and audio_input (pinned there). Unpinned, it ran on either (12-04 emulator: core 0 in one run, 1 in another).
+    // Lumi: with the name model, run on the second core. Its detect() holds that core's scheduler
+    // (custom_wake_word.cc), and the first core has Wi-Fi and audio_input pinned to it. Unpinned, the task could land on either.
     const BaseType_t core = wake_detector_ == WakeDetector::kMultiNet ? portNUM_PROCESSORS - 1 : tskNO_AFFINITY;
     processing_task_ = xTaskCreateStaticPinnedToCore(
         [](void* arg) {
@@ -505,7 +505,7 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
 void AfeAudioEngine::FeedNameModel(const afe_fetch_result_t* result) {
     const int16_t* data = result->data;
     const size_t n = result->data_size / sizeof(int16_t);
-    if (!kUseAfeForVoiceProcessing) {  // no VAD in this build: it hears everything
+    if (!kUseAfeForVoiceProcessing) {  // no VAD in this build: pass everything through
         custom_wake_word_->FeedMono(data, n);
         return;
     }
@@ -514,7 +514,7 @@ void AfeAudioEngine::FeedNameModel(const afe_fetch_result_t* result) {
         gate_ring_.assign(16 * kGatePreMs, 0);  // 16 kHz mono
         gate_minute_us_ = now;
     }
-    if (now - gate_seen_us_ > 500 * 1000) {  // it was off (a talk): what the ring holds is from before it, maybe its name
+    if (now - gate_seen_us_ > 500 * 1000) {  // it was off (a conversation): the ring holds older audio, possibly containing the name
         gate_pos_ = 0;
         gate_full_ = false;
         if (gate_open_) custom_wake_word_->Rest();

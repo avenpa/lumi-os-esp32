@@ -353,7 +353,9 @@ def _wake_word_sdkconfig_options(
         options.append("CONFIG_WAKE_WORD_DISABLED=y")
         return normalized, options, ["CONFIG_WAKE_WORD_DISABLED"]
 
-    if normalized == "lumi":  # Lumi: its name on the device (MultiNet custom words on the English model, which hears 루미야 on a Korean board too: 11/12 in the emulator where the Chinese model's pinyin heard 8/12, 12-01. The phrases: main/audio/wake_words/custom_wake_word.cc, the owner's name from the server)
+    # Lumi: the device answers to its own name via MultiNet custom words on the English model, which also hears 루미야 on a
+    # Korean board (the Chinese model's pinyin did worse in emulator tests). Phrases: main/audio/wake_words/custom_wake_word.cc.
+    if normalized == "lumi":
         if target not in _AFE_WAKE_WORD_TARGETS:
             raise ValueError(f"Lumi's name needs MultiNet (ESP32-S3/P4/S31 with PSRAM), not {target}")
         options.extend((

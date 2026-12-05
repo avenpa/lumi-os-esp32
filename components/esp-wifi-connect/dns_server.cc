@@ -73,7 +73,7 @@ void DnsServer::Stop() {
 }
 
 void DnsServer::Run() {
-    char buffer[512 + 16];  // a full 512-byte question still has room for the answer
+    char buffer[512 + 16];  // room for the answer even to a full 512-byte question
     while (running_) {
         struct sockaddr_in client_addr;
         socklen_t client_addr_len = sizeof(client_addr);
@@ -91,7 +91,7 @@ void DnsServer::Run() {
             break;
         }
 
-        // Every name is 192.168.4.1 (Lumi: see dns_reply.h for what was wrong with the old answer)
+        // Every name resolves to the gateway address, 192.168.4.1 (see dns_reply.h)
         len = DnsCaptiveReply(reinterpret_cast<uint8_t*>(buffer), len, sizeof(buffer), reinterpret_cast<const uint8_t*>(&gateway_.addr));
         if (len <= 0) {
             continue;
