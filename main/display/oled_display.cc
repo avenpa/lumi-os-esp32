@@ -1,3 +1,4 @@
+#include "lumi/face.h"
 #include "oled_display.h"
 #include "assets/lang_config.h"
 #include "lvgl_font.h"
@@ -88,6 +89,9 @@ OledDisplay::OledDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handl
 }
 
 void OledDisplay::SetupUI() {
+#if CONFIG_LUMI_EYES
+    if (SetupLumi()) return;
+#endif
     // Prevent duplicate calls - if already called, return early
     if (setup_ui_called_) {
         ESP_LOGW(TAG, "SetupUI() called multiple times, skipping duplicate call");
@@ -147,6 +151,9 @@ bool OledDisplay::Lock(int timeout_ms) { return lvgl_port_lock(timeout_ms); }
 void OledDisplay::Unlock() { lvgl_port_unlock(); }
 
 void OledDisplay::SetChatMessage(const char* role, const char* content) {
+#if CONFIG_LUMI_EYES
+    if (lumi_face_) { DisplayLockGuard lock(this); lumi_face_->Message(role, content); return; }
+#endif
     DisplayLockGuard lock(this);
     if (chat_message_label_ == nullptr) {
         return;
@@ -170,6 +177,9 @@ void OledDisplay::SetChatMessage(const char* role, const char* content) {
 }
 
 void OledDisplay::RemoveChatMessage(const char* role, const char* content) {
+#if CONFIG_LUMI_EYES
+    if (lumi_face_) { DisplayLockGuard lock(this); lumi_face_->Unsay(content); return; }
+#endif
     DisplayLockGuard lock(this);
     if (chat_message_label_ == nullptr || content == nullptr) {
         return;
@@ -411,6 +421,9 @@ void OledDisplay::SetupUI_128x32() {
 }
 
 bool OledDisplay::SetEmotion(const char* emotion) {
+#if CONFIG_LUMI_EYES
+    if (lumi_face_) { DisplayLockGuard lock(this); lumi_face_->Emotion(emotion); return true; }
+#endif
     auto lvgl_theme = static_cast<LvglTheme*>(current_theme_);
     const char* utf8 = noto_emoji_get_utf8(emotion);
     const lv_font_t* emotion_font = lvgl_theme->emoji_font()->font();
@@ -435,6 +448,15 @@ bool OledDisplay::SetEmotion(const char* emotion) {
 }
 
 void OledDisplay::SetTheme(Theme* theme) {
+#if CONFIG_LUMI_EYES
+    if (lumi_face_) {  // always black behind the eyes; only the font follows the theme
+        current_theme_ = theme;
+        DisplayLockGuard lock(this);
+        auto t = static_cast<LvglTheme*>(theme);
+        lumi_face_->SetFont(t && t->text_font() ? t->text_font()->font() : nullptr);
+        return;
+    }
+#endif
     DisplayLockGuard lock(this);
 
     auto lvgl_theme = static_cast<LvglTheme*>(theme);
@@ -451,5 +473,24 @@ void OledDisplay::SetPowerSaveMode(bool on) {
             esp_lcd_panel_disp_on_off(panel_, !on);
         }
     }
+#if CONFIG_LUMI_EYES
+    if (lumi_face_) { DisplayLockGuard lock(this); lumi_face_->Sleep(on); return; }
+#endif
     LvglDisplay::SetPowerSaveMode(on);
 }
+
+#if CONFIG_LUMI_EYES
+bool OledDisplay::SetupLumi() {
+    if (setup_ui_called_) return true;
+    Display::SetupUI();
+    DisplayLockGuard lock(this);
+    auto lvgl_theme = static_cast<LvglTheme*>(current_theme_);
+    lumi_face_ = new lumi::Face(lv_screen_active(), width_, height_, true, lvgl_theme ? lvgl_theme->text_font()->font() : nullptr);
+    return true;
+}
+void OledDisplay::OnDeviceState(int state) {
+    if (!lumi_face_) return;
+    DisplayLockGuard lock(this);
+    lumi_face_->State(state);
+}
+#endif

@@ -1,4 +1,6 @@
 #include "board.h"
+#include "lumi/body.h"
+#include "assets.h"
 #include "assets/lang_config.h"
 #include "display/display.h"
 #include "settings.h"
@@ -199,7 +201,12 @@ std::string Board::GetSystemInfoJson() {
     }
     json += R"(},)";
 
-    json += R"("board":)" + GetBoardJson();
+    json += R"("board":)" + GetBoardJson() + ",";
+    {  // Lumi: which assets partition it has (the models, fonts): the server offers newer ones for this build (11-27)
+        const std::string a = Assets::GetInstance().Identity();
+        if (!a.empty()) json += R"("assets":{"chk":")" + a + R"("},)";
+    }
+    json += R"("body":)" + lumi::Body::Get().Json();  // Lumi: what this robot is built into
 
     // Close the JSON object
     json += R"(})";

@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Lumi</title>
+<style>
+/* After the Wi-Fi is set: the same sheet as the setup page, the eyes smiling. */
+:root { --bg: #f4f5f6; --text: #1b1d20; --muted: #6b7178; --eye: #b4b9bf;
+  --f: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", "Malgun Gothic", "Segoe UI", Roboto, sans-serif; }
+@media (prefers-color-scheme: dark) { :root { --bg: #0f1012; --text: #e6e8ea; --muted: #8d939a; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.55 var(--f); }
+main { max-width: 460px; margin: 0 auto; padding: max(20px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) 48px max(18px, env(safe-area-inset-left)); display: grid; gap: 28px; }
+.screen { background: #000; border-radius: 18px; height: 112px; display: grid; place-items: center; }
+.eyes { display: flex; gap: 26px; }
+.eyes i { width: 34px; height: 22px; border: 7px solid var(--eye); border-bottom: 0; border-radius: 34px 34px 0 0; } /* happy: arcs */
+h1 { font-size: 26px; line-height: 1.25; margin: 0; font-weight: 700; letter-spacing: -0.01em; }
+p { margin: 8px 0 0; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <div class="screen" aria-hidden="true"><div class="eyes"><i></i><i></i></div></div>
+  <header><h1 id="t"></h1><p id="a"></p><p id="b"></p></header>
+</main>
+<script>
+(function () {
+  var q = new URLSearchParams(location.search);
+  var ko = (q.get("lang") || navigator.language || "ko").toLowerCase().indexOf("ko") === 0;
+  document.documentElement.lang = ko ? "ko" : "en";
+  var t = ko ? ["연결했어요", "Lumi가 와이파이로 넘어가요. 이 창은 닫아도 돼요.", "기기 화면에 새 QR이 나오면 폰으로 찍어서 내 Lumi에 추가해 주세요."]
+             : ["Connected", "Lumi is moving to your Wi-Fi. You can close this page.", "When a new QR shows on the device, scan it to add Lumi to your account."];
+  document.title = t[0];
+  document.getElementById("t").textContent = t[0];
+  document.getElementById("a").textContent = t[1];
+  document.getElementById("b").textContent = t[2];
+  setTimeout(function () { fetch("/exit", { method: "POST" }).catch(function () {}); }, 1500); // the device leaves setup (its hotspot goes away)
+})();
+</script>
+</body>
+</html>

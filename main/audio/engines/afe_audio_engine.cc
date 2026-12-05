@@ -1,5 +1,6 @@
 #include "afe_audio_engine.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cstring>
 #include <string_view>
@@ -9,6 +10,7 @@
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <esp_vadn_models.h>
+#include "lumi/bootlog.h"
 
 #include "audio_service.h"
 #include "wake_words/custom_wake_word.h"
@@ -78,6 +80,13 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         for (int i = 0; i < models_->num; ++i) {
             ESP_LOGI(TAG, "Model %d: %s", i, models_->model_name[i]);
         }
+    }
+    if (lumi::SafeBoot()) {
+        // Lumi (0.0.3): the last boots crashed one after another soon after starting (lumi/bootlog.cc): no wake model this time.
+        // It still talks by its button and the phone, and its next update check says so.
+        ESP_LOGW(TAG, "safe boot: no wake word model");
+        wakenet_model_name = nullptr;
+        multinet_model_name = nullptr;
     }
 
     if (multinet_model_name != nullptr) {
@@ -209,9 +218,10 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     }
     afe_iface_->print_pipeline(afe_data_);
 
+    const size_t stack_size =
+        wake_detector_ == WakeDetector::kMultiNet ? kMultiNetTaskStackSize : kProcessingTaskStackSize;
     if (processing_task_stack_ == nullptr) {
-        processing_task_stack_ = static_cast<StackType_t*>(
-            heap_caps_malloc(kProcessingTaskStackSize, MALLOC_CAP_SPIRAM));
+        processing_task_stack_ = static_cast<StackType_t*>(heap_caps_malloc(stack_size, MALLOC_CAP_SPIRAM));
     }
     if (processing_task_buffer_ == nullptr) {
         processing_task_buffer_ =
@@ -225,14 +235,17 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         return false;
     }
 
-    processing_task_ = xTaskCreateStatic(
+    // Lumi (0.0.3): with the name model, on the second core: its detect() holds that core's scheduler (custom_wake_word.cc), and the
+    // first has Wi-Fi and audio_input (pinned there). Unpinned, it ran on either (12-04 emulator: core 0 in one run, 1 in another).
+    const BaseType_t core = wake_detector_ == WakeDetector::kMultiNet ? portNUM_PROCESSORS - 1 : tskNO_AFFINITY;
+    processing_task_ = xTaskCreateStaticPinnedToCore(
         [](void* arg) {
             auto* engine = static_cast<AfeAudioEngine*>(arg);
             engine->ProcessingTask();
             vTaskDelete(nullptr);
         },
-        "audio_afe", kProcessingTaskStackSize, this, 3, processing_task_stack_,
-        processing_task_buffer_);
+        "audio_afe", stack_size, this, 3, processing_task_stack_,
+        processing_task_buffer_, core);
     if (processing_task_ == nullptr) {
         ESP_LOGE(TAG, "Failed to create AFE processing task, internal free=%u largest=%u",
                  heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -316,6 +329,15 @@ void AfeAudioEngine::EnableDeviceAec(bool enable) {
 }
 
 bool AfeAudioEngine::HasWakeWord() const { return wake_detector_ != WakeDetector::kNone; }
+
+std::string AfeAudioEngine::WakeModel() const {
+    if (wake_detector_ == WakeDetector::kMultiNet && custom_wake_word_) return "mn-" + custom_wake_word_->Language();
+    return wake_detector_ == WakeDetector::kWakeNet ? "wakenet" : "";
+}
+
+bool AfeAudioEngine::ReloadWakeWords() {
+    return wake_detector_ == WakeDetector::kMultiNet && custom_wake_word_ && custom_wake_word_->Reload();
+}
 
 std::vector<std::string> AfeAudioEngine::GetWakeWords() const {
     return custom_wake_word_ ? custom_wake_word_->GetWakeWords() : wake_words_;
@@ -453,7 +475,7 @@ void AfeAudioEngine::ProcessingTask() {
 
 void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
     if (wake_detector_ == WakeDetector::kMultiNet) {
-        custom_wake_word_->FeedMono(result->data, result->data_size / sizeof(int16_t));
+        FeedNameModel(result);
         return;
     }
 
@@ -477,6 +499,60 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
     UpdateActiveState();
     if (wake_word_detected_callback_) {
         wake_word_detected_callback_(last_detected_wake_word_);
+    }
+}
+
+void AfeAudioEngine::FeedNameModel(const afe_fetch_result_t* result) {
+    const int16_t* data = result->data;
+    const size_t n = result->data_size / sizeof(int16_t);
+    if (!kUseAfeForVoiceProcessing) {  // no VAD in this build: it hears everything
+        custom_wake_word_->FeedMono(data, n);
+        return;
+    }
+    const int64_t now = esp_timer_get_time();
+    if (gate_ring_.empty()) {
+        gate_ring_.assign(16 * kGatePreMs, 0);  // 16 kHz mono
+        gate_minute_us_ = now;
+    }
+    if (now - gate_seen_us_ > 500 * 1000) {  // it was off (a talk): what the ring holds is from before it, maybe its name
+        gate_pos_ = 0;
+        gate_full_ = false;
+        if (gate_open_) custom_wake_word_->Rest();
+        gate_open_ = false;
+    }
+    gate_seen_us_ = now;
+    const bool speech = result->vad_state == VAD_SPEECH;
+    if (speech) {
+        gate_speech_us_ = now;
+        if (!gate_open_) {
+            gate_open_ = true;
+            if (gate_full_) custom_wake_word_->FeedMono(gate_ring_.data() + gate_pos_, gate_ring_.size() - gate_pos_);
+            custom_wake_word_->FeedMono(gate_ring_.data(), gate_pos_);
+        }
+    }
+    for (size_t i = 0; i < n;) {
+        const size_t k = std::min(n - i, gate_ring_.size() - gate_pos_);
+        std::copy(data + i, data + i + k, gate_ring_.begin() + gate_pos_);
+        i += k;
+        gate_pos_ += k;
+        if (gate_pos_ == gate_ring_.size()) {
+            gate_pos_ = 0;
+            gate_full_ = true;
+        }
+    }
+    gate_frames_++;
+    if (gate_open_) {
+        gate_fed_++;
+        custom_wake_word_->FeedMono(data, n);
+        if (!speech && now - gate_speech_us_ > kGateHangMs * 1000) {
+            gate_open_ = false;
+            custom_wake_word_->Rest();
+        }
+    }
+    if (now - gate_minute_us_ >= 60 * 1000 * 1000) {
+        ESP_LOGI(TAG, "name model heard %u%% of the last minute", (unsigned)(gate_frames_ ? 100 * gate_fed_ / gate_frames_ : 0));
+        gate_minute_us_ = now;
+        gate_frames_ = gate_fed_ = 0;
     }
 }
 

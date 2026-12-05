@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Lumi Wi-Fi</title>
+<style>
+/* Lumi's Wi-Fi setup, opened by the phone that scanned the QR on the device (no internet here: system fonts only).
+   One column like the Lumi web's settings sheet: rows on the page with hairlines, no boxes; grey only; the eyes on black. */
+:root {
+  --bg: #f4f5f6; --text: #1b1d20; --muted: #6b7178; --line: #dfe2e5; --field: #e9ebed;
+  --btn: #2a2d31; --btn-text: #f4f5f6; --eye: #b4b9bf;
+  --f: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", "Malgun Gothic", "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0f1012; --text: #e6e8ea; --muted: #8d939a; --line: #25282c; --field: #1b1d20; --btn: #e6e8ea; --btn-text: #121417; }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 var(--f); }
+main { max-width: 460px; margin: 0 auto; padding: max(20px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) 48px max(18px, env(safe-area-inset-left)); display: grid; gap: 28px; }
+.screen { background: #000; border-radius: 18px; height: 112px; display: grid; place-items: center; }
+.eyes { display: flex; gap: 26px; }
+.eyes i { width: 34px; height: 52px; border-radius: 14px; background: var(--eye); animation: blink 5s infinite; transform-origin: 50% 50%; }
+@keyframes blink { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(0.1); } }
+@media (prefers-reduced-motion: reduce) { .eyes i { animation: none; } }
+h1 { font-size: 26px; line-height: 1.25; margin: 0; font-weight: 700; letter-spacing: -0.01em; }
+.sub { color: var(--muted); margin: 6px 0 0; }
+section { display: grid; }
+.head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 6px; }
+.label { font-size: 13px; font-weight: 600; color: var(--muted); }
+.row { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 2px; border: 0; border-bottom: 1px solid var(--line); width: 100%; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.list > .row:first-child, .list > .empty:first-child { border-top: 1px solid var(--line); }
+.row .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.row .meta { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.row[aria-expanded="true"] { border-bottom-color: transparent; }
+svg { display: block; }
+.form { display: grid; gap: 10px; padding: 4px 2px 18px; border-bottom: 1px solid var(--line); }
+.field { display: flex; align-items: center; background: var(--field); border-radius: 12px; }
+.field input { flex: 1; min-width: 0; border: 0; background: none; color: var(--text); font: inherit; padding: 13px 14px; outline: none; }
+.field:focus-within { box-shadow: 0 0 0 2px var(--muted); }
+.peek { border: 0; background: none; color: var(--muted); font: 600 14px var(--f); padding: 0 14px; align-self: stretch; cursor: pointer; }
+.go { border: 0; border-radius: 999px; background: var(--btn); color: var(--btn-text); font: 600 16px var(--f); padding: 14px; cursor: pointer; }
+.go:disabled { opacity: 0.55; cursor: default; }
+.pill { border: 1px solid var(--line); border-radius: 999px; background: none; color: var(--text); font: 600 13px var(--f); padding: 6px 12px; cursor: pointer; white-space: nowrap; }
+.pill.on { background: var(--field); border-color: var(--field); color: var(--muted); cursor: default; }
+.msg { font-size: 14px; color: var(--muted); margin: 0; }
+.msg:empty { display: none; }
+.msg.bad { color: var(--text); font-weight: 600; } /* grey only (Lumi): a problem is said in the text colour, bolder */
+.note { font-size: 13px; color: var(--muted); margin: 10px 2px 0; }
+.empty { color: var(--muted); padding: 16px 2px; border-bottom: 1px solid var(--line); margin: 0; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--muted); outline-offset: 2px; }
+.field input:focus-visible { outline: none; } /* the field shows the focus ring */
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <div class="screen" aria-hidden="true"><div class="eyes"><i></i><i></i></div></div>
+  <header>
+    <h1 data-t="title"></h1>
+    <p class="sub" data-t="sub"></p>
+  </header>
+
+  <section id="saved" hidden>
+    <div class="head"><span class="label" data-t="saved"></span></div>
+    <div class="list" id="savedList"></div>
+  </section>
+
+  <section>
+    <div class="head"><span class="label" data-t="near"></span><button class="pill" id="rescan" type="button" data-t="rescan"></button></div>
+    <div class="list" id="list"><p class="empty" data-t="finding"></p></div>
+    <button class="row" id="other" type="button" aria-expanded="false"><span class="name" data-t="other"></span><span class="meta">+</span></button>
+    <p class="note" id="band" hidden data-t="band"></p>
+  </section>
+
+  <section id="adv" hidden>
+    <div class="list"><button class="row" id="advOpen" type="button" aria-expanded="false"><span class="name" data-t="advanced"></span><span class="meta">›</span></button></div>
+    <div class="form" id="advForm" hidden>
+      <label class="label" for="ota" data-t="server"></label>
+      <div class="field"><input id="ota" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+      <button class="go" id="advSave" type="button" data-t="save"></button>
+      <p class="msg" id="advMsg" role="status"></p>
+    </div>
+  </section>
+</main>
+
+<template id="formTpl">
+  <div class="form">
+    <div class="field ssidField" hidden><input class="ssid" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="32"></div>
+    <div class="field pwField"><input class="pw" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64"><button class="peek" type="button"></button></div>
+    <button class="go" type="button"></button>
+    <p class="msg" role="status"></p>
+  </div>
+</template>
+
+<script>
+(function () {
+  var q = new URLSearchParams(location.search);
+  var ko = (q.get("lang") || navigator.language || "ko").toLowerCase().indexOf("ko") === 0;
+  var T = ko ? {
+    title: "와이파이 연결", sub: "Lumi가 쓸 와이파이를 골라 주세요.", saved: "저장된 와이파이", near: "주변 와이파이", rescan: "다시 찾기",
+    finding: "찾는 중…", none: "와이파이를 못 찾았어요. 공유기 가까이에서 다시 찾아 주세요.", other: "목록에 없는 와이파이",
+    band: "2.4GHz 와이파이만 연결돼요.", advanced: "고급", server: "서버 주소", save: "저장", saving: "저장하는 중…", savedOk: "저장했어요.",
+    saveBad: "저장하지 못했어요. 주소를 확인해 주세요.", name: "와이파이 이름", pw: "비밀번호", show: "보기", hide: "숨기기",
+    connect: "연결", connecting: "연결하는 중…", wait: "10초쯤 걸려요.", bad: "연결하지 못했어요. 비밀번호를 확인해 주세요.",
+    badName: "와이파이 이름을 넣어 주세요.", lost: "기기와 연결이 끊겼어요. 폰이 Lumi 와이파이에 붙어 있는지 확인해 주세요.",
+    def: "기본", makeDef: "기본으로", del: "지우기", open: "비밀번호 없음"
+  } : {
+    title: "Connect to Wi-Fi", sub: "Pick the Wi-Fi Lumi should use.", saved: "Saved Wi-Fi", near: "Nearby Wi-Fi", rescan: "Scan again",
+    finding: "Looking…", none: "No Wi-Fi found. Move closer to the router and scan again.", other: "Wi-Fi not on the list",
+    band: "Only 2.4 GHz Wi-Fi works.", advanced: "Advanced", server: "Server address", save: "Save", saving: "Saving…", savedOk: "Saved.",
+    saveBad: "Couldn't save. Check the address.", name: "Wi-Fi name", pw: "Password", show: "Show", hide: "Hide",
+    connect: "Connect", connecting: "Connecting…", wait: "This takes about 10 seconds.", bad: "Couldn't connect. Check the password.",
+    badName: "Enter the Wi-Fi name.", lost: "Lost the device. Check that the phone is still on Lumi's Wi-Fi.",
+    def: "Default", makeDef: "Make default", del: "Remove", open: "No password"
+  };
+  document.documentElement.lang = ko ? "ko" : "en";
+  document.title = T.title;
+  Array.prototype.forEach.call(document.querySelectorAll("[data-t]"), function (e) { e.textContent = T[e.getAttribute("data-t")]; });
+
+  var $ = function (id) { return document.getElementById(id); };
+  var open = null, busy = false, aps = [];
+
+  function bars(rssi) {
+    var n = rssi > -60 ? 3 : rssi > -72 ? 2 : 1, s = '<svg width="18" height="14" viewBox="0 0 18 14" aria-hidden="true">';
+    for (var i = 0; i < 3; i++) s += '<rect x="' + (i * 6 + 1) + '" y="' + (10 - i * 4) + '" width="4" height="' + (4 + i * 4) + '" rx="1" fill="currentColor" opacity="' + (i < n ? 1 : 0.28) + '"/>';
+    return s + "</svg>";
+  }
+  var lock = '<svg width="12" height="14" viewBox="0 0 12 14" aria-hidden="true"><rect x="1" y="6" width="10" height="7.5" rx="2" fill="currentColor"/><path d="M3.5 6V4.5a2.5 2.5 0 0 1 5 0V6" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>';
+
+  function close() {
+    if (!open) return;
+    open.form.remove(); open.row.setAttribute("aria-expanded", "false"); open = null;
+  }
+  // The password (or the name too, for one not on the list) under the row that was tapped.
+  function form(row, ssid, secured) {
+    if (busy) return;
+    var same = open && open.row === row;
+    close();
+    if (same) return;
+    var f = $("formTpl").content.firstElementChild.cloneNode(true);
+    var ssidIn = f.querySelector(".ssid"), pw = f.querySelector(".pw"), peek = f.querySelector(".peek"), go = f.querySelector(".go"), msg = f.querySelector(".msg");
+    var hidden = ssid == null;
+    f.querySelector(".ssidField").hidden = !hidden;
+    f.querySelector(".pwField").hidden = !hidden && !secured;
+    ssidIn.placeholder = T.name; pw.placeholder = T.pw; peek.textContent = T.show; go.textContent = T.connect;
+    ssidIn.id = "ssid"; pw.id = "pw";
+    ssidIn.setAttribute("aria-label", T.name); pw.setAttribute("aria-label", T.pw);
+    peek.onclick = function () { var v = pw.type === "password"; pw.type = v ? "text" : "password"; peek.textContent = v ? T.hide : T.show; };
+    function fail(text) { busy = false; go.disabled = false; go.textContent = T.connect; msg.textContent = text; msg.className = "msg bad"; }
+    function submit() {
+      var name = hidden ? ssidIn.value.trim() : ssid;
+      if (!name) { msg.textContent = T.badName; msg.className = "msg bad"; ssidIn.focus(); return; }
+      busy = true; go.disabled = true; go.textContent = T.connecting; msg.textContent = T.wait; msg.className = "msg";
+      fetch("/submit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ssid: name, password: pw.value }) })
+        .then(function (r) { return r.json(); })
+        .then(function (j) {
+          if (j && j.success) { location.href = "/done.html?lang=" + (ko ? "ko-KR" : "en-US"); return; }
+          fail(T.bad); pw.focus();
+        })
+        .catch(function () { fail(T.lost); });
+    }
+    go.onclick = submit;
+    pw.onkeydown = ssidIn.onkeydown = function (e) { if (e.key === "Enter") { e.preventDefault(); submit(); } };
+    row.after(f); row.setAttribute("aria-expanded", "true");
+    open = { row: row, form: f };
+    (hidden ? ssidIn : secured ? pw : go).focus();
+  }
+
+  function draw() {
+    var list = $("list");
+    if (open && open.row.id !== "other") return; // rows don't move under someone typing a password
+    list.textContent = "";
+    if (!aps.length) { var p = document.createElement("p"); p.className = "empty"; p.textContent = T.none; list.appendChild(p); return; }
+    aps.forEach(function (ap) {
+      var b = document.createElement("button");
+      b.type = "button"; b.className = "row"; b.setAttribute("aria-expanded", "false");
+      var name = document.createElement("span"); name.className = "name"; name.textContent = ap.ssid;
+      var meta = document.createElement("span"); meta.className = "meta";
+      meta.innerHTML = (ap.authmode ? lock : "") + bars(ap.rssi);
+      if (!ap.authmode) meta.title = T.open;
+      b.appendChild(name); b.appendChild(meta);
+      b.onclick = function () { form(b, ap.ssid, !!ap.authmode); };
+      list.appendChild(b);
+    });
+  }
+  function scan() {
+    return fetch("/scan").then(function (r) { return r.json(); }).then(function (j) {
+      var best = {};
+      (j.aps || []).forEach(function (a) { if (a.ssid && (!best[a.ssid] || best[a.ssid].rssi < a.rssi)) best[a.ssid] = a; });
+      aps = Object.keys(best).map(function (k) { return best[k]; }).sort(function (a, b) { return b.rssi - a.rssi; });
+      $("band").hidden = !!j.support_5g;
+      draw();
+    }).catch(function () {});
+  }
+  $("rescan").onclick = function () { if (busy) return; close(); $("list").innerHTML = '<p class="empty">' + T.finding + "</p>"; setTimeout(scan, 1500); };
+  $("other").onclick = function () { form($("other"), null, true); };
+
+  function saved() {
+    fetch("/saved/list").then(function (r) { return r.json(); }).then(function (names) {
+      var box = $("savedList");
+      box.textContent = "";
+      $("saved").hidden = !names.length;
+      names.forEach(function (n, i) {
+        var row = document.createElement("div"); row.className = "row"; row.style.cursor = "default";
+        var name = document.createElement("span"); name.className = "name"; name.textContent = n;
+        var meta = document.createElement("span"); meta.className = "meta";
+        var d = document.createElement("button"); d.type = "button"; d.className = i === 0 ? "pill on" : "pill"; d.textContent = i === 0 ? T.def : T.makeDef;
+        if (i) d.onclick = function () { fetch("/saved/set_default?index=" + i).then(saved); };
+        var x = document.createElement("button"); x.type = "button"; x.className = "pill"; x.textContent = T.del;
+        x.onclick = function () { fetch("/saved/delete?index=" + i).then(saved); };
+        meta.appendChild(d); meta.appendChild(x); row.appendChild(name); row.appendChild(meta); box.appendChild(row);
+      });
+    }).catch(function () {});
+  }
+
+  fetch("/advanced/config").then(function (r) { return r.json(); }).then(function (c) {
+    if (!c.show_ota_config) return;
+    $("adv").hidden = false; $("ota").value = c.ota_url || "";
+    $("advOpen").onclick = function () { var f = $("advForm"), o = f.hidden; f.hidden = !o; $("advOpen").setAttribute("aria-expanded", String(o)); };
+    $("advSave").onclick = function () {
+      var m = $("advMsg"), b = $("advSave");
+      b.disabled = true; b.textContent = T.saving; m.className = "msg"; m.textContent = "";
+      fetch("/advanced/submit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ota_url: $("ota").value.trim() }) })
+        .then(function (r) { return r.ok ? r.json() : { success: false }; }) // a bad address comes back as a 400 with plain text
+        .then(function (j) { m.textContent = j && j.success ? T.savedOk : T.saveBad; m.className = j && j.success ? "msg" : "msg bad"; })
+        .catch(function () { m.textContent = T.lost; m.className = "msg bad"; })
+        .then(function () { b.disabled = false; b.textContent = T.save; });
+    };
+  }).catch(function () {});
+
+  saved(); scan();
+  setInterval(function () { if (!busy && !open) scan(); }, 8000);
+})();
+</script>
+</body>
+</html>

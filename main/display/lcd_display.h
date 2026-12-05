@@ -11,6 +11,8 @@
 
 #define PREVIEW_IMAGE_DURATION_MS 5000
 
+namespace lumi { class Face; }
+
 class LcdDisplay : public LvglDisplay {
 protected:
     esp_lcd_panel_io_handle_t panel_io_ = nullptr;
@@ -33,6 +35,8 @@ protected:
     esp_timer_handle_t preview_timer_ = nullptr;
     std::unique_ptr<LvglImage> preview_image_cached_ = nullptr;
     bool hide_subtitle_ = false;  // Control whether to hide chat messages/subtitles
+    lumi::Face* lumi_face_ = nullptr;  // CONFIG_LUMI_EYES: only Lumi's eyes on the screen
+    bool SetupLumi();
 
     void InitializeLcdThemes();
     void ShowEmotion();
@@ -57,6 +61,8 @@ public:
 
     // Set whether to hide chat messages/subtitles
     virtual void SetHideSubtitle(bool hide) override;
+    virtual void OnDeviceState(int state) override;
+    virtual void SetPowerSaveMode(bool on) override;
 };
 
 // SPI LCD display

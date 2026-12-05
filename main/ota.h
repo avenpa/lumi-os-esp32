@@ -21,6 +21,9 @@ public:
     bool HasNewVersion() { return has_new_version_; }
     bool HasMqttConfig() { return has_mqtt_config_; }
     bool HasWebsocketConfig() { return has_websocket_config_; }
+    // The server could not be asked, but an earlier answer left a websocket url and token: carry on with those
+    // (the protocol reads them from there anyway). False when there is no such saved pair.
+    bool UseSavedWebsocketConfig();
     bool HasActivationCode() { return has_activation_code_; }
     bool HasServerTime() { return has_server_time_; }
     bool StartUpgrade(std::function<void(int progress, size_t speed)> callback);
@@ -32,11 +35,15 @@ public:
     const std::string& GetFirmwareUrl() const { return firmware_url_; }
     const std::string& GetActivationMessage() const { return activation_message_; }
     const std::string& GetActivationCode() const { return activation_code_; }
+    const std::string& GetActivationUrl() const { return activation_url_; }  // Lumi: the page the QR opens
+    const std::string& GetAssetsUrl() const { return assets_url_; }  // Lumi: newer models (the assets partition) for this build, from the answer's "assets"
     std::string GetCheckVersionUrl();
 
 private:
     std::string activation_message_;
     std::string activation_code_;
+    std::string activation_url_;
+    std::string assets_url_;
     bool has_new_version_ = false;
     bool has_mqtt_config_ = false;
     bool has_websocket_config_ = false;

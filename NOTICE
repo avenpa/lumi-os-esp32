@@ -1,0 +1,20 @@
+Lumi OS for ESP32
+Copyright (c) 2026 Avenpa
+
+This firmware is a modified copy of xiaozhi-esp32 (https://github.com/78/xiaozhi-esp32, commit 831ffd1),
+Copyright (c) 2025 Shenzhen Xinzhi Future Technology Co., Ltd. and the project contributors, MIT License.
+Avenpa's changes are under the same MIT License (see LICENSE).
+
+Parts that keep their own licences:
+
+- components/esp-wifi-connect: a modified copy of 78/esp-wifi-connect 3.3.3, MIT
+  (components/esp-wifi-connect/LICENSE). Changed: the setup page, the DNS replies, the list's JSON escaping,
+  and the SmartConfig log no longer prints the Wi-Fi password.
+- components/esp-ml307: a modified copy of 78/esp-ml307 3.8.3, Apache License 2.0
+  (components/esp-ml307/LICENSE). Changed: WebSocket::CloseCode() was added.
+- main/lumi/third/lumiqr.c, lumiqr.h: QR Code generator library by Project Nayuki, MIT (text in the files).
+- main/assets/lumi/fonts: subsets of Noto Sans, SIL Open Font License 1.1.
+- main/assets/lumi/en-US, ko-KR (*.ogg): spoken prompts made with Supertonic 3 by Supertone
+  (OpenRAIL-M), see main/assets/lumi/VOICE.txt.
+- ESP-IDF, ESP-SR with its wake-word and speech models, LVGL and the other components are fetched
+  at build time and come under their own licences.

@@ -37,6 +37,8 @@ public:
     bool IsVoiceProcessingEnabled() const override;
     bool IsAfeWakeWord() const override { return HasWakeWord(); }
     std::vector<std::string> GetWakeWords() const override;
+    std::string WakeModel() const override;
+    bool ReloadWakeWords() override;
     size_t GetFeedSize() const override;
 
     void OnWakeWordDetected(std::function<void(const std::string& wake_word)> callback) override;
@@ -58,6 +60,9 @@ private:
     static constexpr EventBits_t kVoiceProcessingEnabled = 1 << 1;
     static constexpr EventBits_t kAfeActive = 1 << 2;
     static constexpr size_t kProcessingTaskStackSize = 4096;
+    // Lumi (0.0.3): with the name model (MultiNet) its detect() runs on this task too. It used at most 2.2 KB of 16 (12-04 emulator: idle,
+    // 8 names and 4 other lines, detect and its log). 8 KB: room for what a real board adds (interrupts on it; not measured there). PSRAM.
+    static constexpr size_t kMultiNetTaskStackSize = 8192;
 
     AudioCodec* codec_ = nullptr;
     srmodel_list_t* models_ = nullptr;
@@ -93,6 +98,19 @@ private:
     std::function<void(std::vector<int16_t>&&)> output_callback_;
     std::function<void(bool)> vad_state_change_callback_;
 
+    // Lumi (0.0.3): the name model (MultiNet) hears only while someone may be talking (the AFE's VAD), from a little before it said so
+    // until a little after: before, it ran all the time (12-04 emulator, a quiet room: ~40% of a core freed). ProcessingTask's alone.
+    static constexpr int kGatePreMs = 600;    // the start of "Hey Lumi" before the VAD says speech
+    static constexpr int kGateHangMs = 2000;  // after the last speech: the rest of the phrase and the model's own delay
+    std::vector<int16_t> gate_ring_;          // the last kGatePreMs of output, oldest at gate_pos_ once full
+    size_t gate_pos_ = 0;
+    bool gate_full_ = false;
+    bool gate_open_ = false;
+    int64_t gate_speech_us_ = 0;              // the last speech frame
+    int64_t gate_seen_us_ = 0;                // the last frame it was given (a gap: it was off, and the ring is old)
+    int64_t gate_minute_us_ = 0;
+    uint32_t gate_frames_ = 0, gate_fed_ = 0; // this minute: frames, and those the model heard
+
     TaskHandle_t wake_word_encode_task_ = nullptr;
     StaticTask_t* wake_word_encode_task_buffer_ = nullptr;
     StackType_t* wake_word_encode_task_stack_ = nullptr;
@@ -108,6 +126,7 @@ private:
     void ApplyPendingReset();
     void OutputRawAudio(const std::vector<int16_t>& data);
     void HandleWakeWordResult(const afe_fetch_result_t* result);
+    void FeedNameModel(const afe_fetch_result_t* result);
     void HandleVoiceResult(const afe_fetch_result_t* result);
 };
 

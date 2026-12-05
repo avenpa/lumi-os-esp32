@@ -842,7 +842,11 @@ def get_text_font_path(builtin_text_font, noto_fonts_path):
     # basic is linked into firmware; common is loaded from the assets partition.
     font_name = builtin_text_font.replace('_basic_', '_common_') + '.bin'
     font_path = os.path.join(noto_fonts_path, 'cbin', font_name)
-    
+    # Lumi: main/assets/lumi/fonts/ holds the same fonts with all 2350 KS X 1001 Hangul syllables (host/font/hangul in lumi-esp32)
+    lumi_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'main', 'assets', 'lumi', 'fonts', font_name)
+    if os.path.exists(lumi_path):
+        return lumi_path
+
     if os.path.exists(font_path):
         return font_path
     else:

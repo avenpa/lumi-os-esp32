@@ -4,12 +4,32 @@
 #include "assets.h"
 
 #include <esp_log.h>
+#include <esp_heap_caps.h>
+#include <cstring>
 #include <esp_mn_iface.h>
 #include <esp_mn_models.h>
 #include <esp_mn_speech_commands.h>
 #include <cJSON.h>
+#if CONFIG_LUMI_LINK
+#include "settings.h"
+#include "assets/lang_config.h"
+#endif
 
 #define TAG "CustomWakeWord"
+
+#if CONFIG_LUMI_LINK
+namespace {
+// Lumi's own name, until the server sends the one its owner gave it, on the English model in
+// letters (esp-sr's letter-to-sound) for a Korean board too: 루미야 is heard as "lumi"/"loomy". In the emulator with synthetic voices
+// (12-01): English 8/8, none of 4 near-misses; Korean 11/12 over two runs, one near-miss (루미큐브) of 12, where the Chinese model with
+// pinyin heard 8/12 (and took 2.7 MB more of every download: it is no longer built in); no wake in 8 long TV lines. Never measured in a room.
+constexpr const char* kNamesEn = "hey lumi|hi lumi|okay lumi|lumi ya|lumi|hey loomy|loomy";
+constexpr const char* kSayEn = "Hey Lumi";
+constexpr const char* kSayKo = "루미야";
+// The model's timeout (it starts over after it): xiaozhi's 3 s cut a name said across a restart; 20 s heard 8/8 in the emulator (11-27).
+constexpr int kNameMs = 20000;
+}  // namespace
+#endif
 
 CustomWakeWord::CustomWakeWord()
     : wake_word_opus_() {
@@ -103,7 +123,46 @@ bool CustomWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) 
         ESP_LOGE(TAG, "Failed to initialize wakenet model");
         return false;
     }
+#if CONFIG_LUMI_LINK
+    LumiPhrases();
+#endif
 
+    {
+        std::lock_guard<std::mutex> lock(input_buffer_mutex_);
+        if (!LoadModel()) {
+            return false;
+        }
+    }
+#if CONFIG_SEND_WAKE_WORD_DATA
+    if (!wake_word_audio_cache_.Initialize(16000 * 2)) {
+        ESP_LOGW(TAG, "Wake-word audio upload disabled: PSRAM cache allocation failed");
+    }
+#endif
+    return true;
+}
+
+#if CONFIG_LUMI_LINK && CONFIG_SPIRAM_USE_MALLOC
+namespace {
+// The model and its phrase list are built from many small blocks, which malloc keeps in internal RAM (under
+// CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL): it fell to 7.8 KB free while the name model loaded (12-01 emulator), at the moment the board's
+// line opens (its TLS needs internal RAM). While it loads, blocks over 16 bytes go to PSRAM first, as the model's weights already do.
+struct ToPsram {
+    ToPsram() { heap_caps_malloc_extmem_enable(16); }
+    ~ToPsram() { heap_caps_malloc_extmem_enable(CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL); }
+};
+}  // namespace
+#endif
+
+bool CustomWakeWord::LoadModel() {
+#if CONFIG_LUMI_LINK && CONFIG_SPIRAM_USE_MALLOC
+    ToPsram to_psram;
+    const size_t low0 = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+#endif
+    if (multinet_model_data_ != nullptr) {  // again (Reload): the old model goes first; its command list goes in esp_mn_commands_alloc below
+        // (freeing it here logged "not initialized" on every reload: something in esp-sr had let go of it already, 12-01 emulator)
+        multinet_->destroy(multinet_model_data_);
+        multinet_model_data_ = nullptr;
+    }
     // 初始化 multinet (命令词识别)
     mn_name_ = esp_srmodel_filter(models_, ESP_MN_PREFIX, language_.c_str());
     if (mn_name_ == nullptr) {
@@ -118,21 +177,65 @@ bool CustomWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) 
 
     multinet_ = esp_mn_handle_from_name(mn_name_);
     multinet_model_data_ = multinet_->create(mn_name_, duration_);
+    if (multinet_model_data_ == nullptr) {
+        ESP_LOGE(TAG, "multinet %s was not created", mn_name_);
+        return false;
+    }
     multinet_->set_det_threshold(multinet_model_data_, threshold_);
+    input_buffer_.clear();
     input_buffer_.reserve(multinet_->get_samp_chunksize(multinet_model_data_));
+    // the list belongs to this model (esp-sr's examples alloc it first): without it the Chinese model kept its own air-conditioner commands
+    // and none of Lumi's (11-27)
+    esp_mn_commands_alloc(multinet_, multinet_model_data_);
     esp_mn_commands_clear();
     for (int i = 0; i < commands_.size(); i++) {
-        esp_mn_commands_add(i + 1, commands_[i].command.c_str());
+        const char* c = commands_[i].command.c_str();
+        const esp_err_t r = esp_mn_commands_add(i + 1, c);
+        if (r != ESP_OK) ESP_LOGW(TAG, "not a phrase for %s: %s", mn_name_, c);
     }
-    esp_mn_commands_update();
-    
+    if (esp_mn_error_t* bad = esp_mn_commands_update()) {
+        for (int i = 0; i < bad->num; i++) ESP_LOGW(TAG, "phrase left out by %s: %s", mn_name_, bad->phrases[i] && bad->phrases[i]->string ? bad->phrases[i]->string : "?");
+    }
+
     multinet_->print_active_speech_commands(multinet_model_data_);
-#if CONFIG_SEND_WAKE_WORD_DATA
-    if (!wake_word_audio_cache_.Initialize(16000 * 2)) {
-        ESP_LOGW(TAG, "Wake-word audio upload disabled: PSRAM cache allocation failed");
-    }
+    ESP_LOGI(TAG, "%s: %d phrases, threshold %.2f, timeout %d ms", mn_name_, (int)commands_.size(), threshold_, duration_);
+#if CONFIG_LUMI_LINK && CONFIG_SPIRAM_USE_MALLOC
+    ESP_LOGI(TAG, "internal RAM: %u free, lowest %u (%u before it loaded)", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), (unsigned)low0);
 #endif
     return true;
+}
+
+#if CONFIG_LUMI_LINK
+void CustomWakeWord::LumiPhrases() {
+    Settings s("lumi", false);
+    const bool ko = strncmp(Lang::CODE, "ko", 2) == 0;
+    const std::string list = s.GetString("wake_en", kNamesEn);
+    const std::string say = ko ? s.GetString("wake_say_ko", kSayKo) : s.GetString("wake_say_en", kSayEn);
+    language_ = "en";
+    const int th = s.GetInt("name_th", 0);  // percent, for tuning
+    if (th > 0 && th < 100) threshold_ = th / 100.0f;
+    duration_ = kNameMs;
+    commands_.clear();
+    for (size_t a = 0; a <= list.size() && commands_.size() < 12;) {
+        size_t b = list.find('|', a);
+        if (b == std::string::npos) b = list.size();
+        if (b > a) commands_.push_back({list.substr(a, b - a), say, "wake"});
+        a = b + 1;
+    }
+    ESP_LOGI(TAG, "its name: \"%s\", %d phrases on the %s model", say.c_str(), (int)commands_.size(), language_.c_str());
+}
+#endif
+
+bool CustomWakeWord::Reload() {
+    if (models_ == nullptr || multinet_ == nullptr) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(input_buffer_mutex_);
+#if CONFIG_LUMI_LINK
+    LumiPhrases();
+#endif
+    return LoadModel();
 }
 
 void CustomWakeWord::OnWakeWordDetected(std::function<void(const std::string& wake_word)> callback) {
@@ -161,6 +264,12 @@ void CustomWakeWord::Stop() {
 
     std::lock_guard<std::mutex> lock(input_buffer_mutex_);
     input_buffer_.clear();
+}
+
+void CustomWakeWord::Rest() {
+    std::lock_guard<std::mutex> lock(input_buffer_mutex_);
+    input_buffer_.clear();
+    if (multinet_model_data_ != nullptr) multinet_->clean(multinet_model_data_);
 }
 
 void CustomWakeWord::Feed(const std::vector<int16_t>& data) {
@@ -197,13 +306,20 @@ void CustomWakeWord::FeedSamples(const int16_t* data, size_t samples, bool mono)
         wake_word_audio_cache_.Store(input_buffer_.data(), chunksize);
 #endif
 
+        // No task switch on this core while MultiNet runs: it keeps its loop state in PIE vector registers (dl_tie728_*), and switched out
+        // mid-loop it crashed (LoadStorePIFAddrError). Seen first in the emulator (11-27), where this was all it did; 0.0.2 left it there,
+        // and a real board on 0.0.2 restarted every 5 to 80 s once idle (12-04, the name model running). The emulator without it, 12-04:
+        // the same crash in the same loop (dl_tie728_pointwise_conv1d, 16 KB stack); with it, none. One detect() is 32 ms of audio.
+        vTaskSuspendAll();
         esp_mn_state_t mn_state = multinet_->detect(multinet_model_data_, input_buffer_.data());
+        xTaskResumeAll();
         
         if (mn_state == ESP_MN_STATE_DETECTED) {
             esp_mn_results_t *mn_result = multinet_->get_results(multinet_model_data_);
             for (int i = 0; i < mn_result->num && running_; i++) {
                 ESP_LOGI(TAG, "Custom wake word detected: command_id=%d, string=%s, prob=%f", 
                         mn_result->command_id[i], mn_result->string, mn_result->prob[i]);
+                if (mn_result->command_id[i] < 1 || mn_result->command_id[i] > (int)commands_.size()) continue;
                 auto& command = commands_[mn_result->command_id[i] - 1];
                 if (command.action == "wake") {
                     last_detected_wake_word_ = command.text;

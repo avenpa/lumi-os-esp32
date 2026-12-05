@@ -1,3 +1,4 @@
+#include "lumi/face.h"
 #include "lcd_display.h"
 #include "assets/lang_config.h"
 #include "gif/lvgl_gif.h"
@@ -19,6 +20,21 @@
 #include "board.h"
 
 #define TAG "LcdDisplay"
+
+#if CONFIG_LUMI_EYES
+// Lumi's eyes are on black from the first frame (12-01, the emulator's boot): the panel was cleared to white and LVGL's own screen is light
+// grey, both lit for the ~70 ms until the face came up.
+static constexpr uint16_t kPanelClear = 0x0000;
+static void LumiBlackScreen() {
+    if (!lvgl_port_lock(0)) return;
+    lv_obj_set_style_bg_color(lv_screen_active(), lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(lv_screen_active(), LV_OPA_COVER, 0);
+    lvgl_port_unlock();
+}
+#else
+static constexpr uint16_t kPanelClear = 0xFFFF;
+static void LumiBlackScreen() {}
+#endif
 
 LV_FONT_DECLARE(BUILTIN_TEXT_FONT);
 LV_FONT_DECLARE(BUILTIN_ICON_FONT);
@@ -101,8 +117,8 @@ SpiLcdDisplay::SpiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
                              int width, int height, int offset_x, int offset_y, bool mirror_x,
                              bool mirror_y, bool swap_xy)
     : LcdDisplay(panel_io, panel, width, height) {
-    // draw white
-    std::vector<uint16_t> buffer(width_, 0xFFFF);
+    // draw white (Lumi: black)
+    std::vector<uint16_t> buffer(width_, kPanelClear);
     for (int y = 0; y < height_; y++) {
         esp_lcd_panel_draw_bitmap(panel_, 0, y, width_, y + 1, buffer.data());
     }
@@ -206,6 +222,7 @@ SpiLcdDisplay::SpiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
         ESP_LOGE(TAG, "Failed to add display");
         return;
     }
+    LumiBlackScreen();
 
     if (offset_x != 0 || offset_y != 0) {
         lv_display_set_offset(display_, offset_x, offset_y);
@@ -217,8 +234,8 @@ RgbLcdDisplay::RgbLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
                              int width, int height, int offset_x, int offset_y, bool mirror_x,
                              bool mirror_y, bool swap_xy)
     : LcdDisplay(panel_io, panel, width, height) {
-    // draw white
-    std::vector<uint16_t> buffer(width_, 0xFFFF);
+    // draw white (Lumi: black)
+    std::vector<uint16_t> buffer(width_, kPanelClear);
     for (int y = 0; y < height_; y++) {
         esp_lcd_panel_draw_bitmap(panel_, 0, y, width_, y + 1, buffer.data());
     }
@@ -265,6 +282,7 @@ RgbLcdDisplay::RgbLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
         ESP_LOGE(TAG, "Failed to add RGB display");
         return;
     }
+    LumiBlackScreen();
 
     if (offset_x != 0 || offset_y != 0) {
         lv_display_set_offset(display_, offset_x, offset_y);
@@ -315,6 +333,7 @@ MipiLcdDisplay::MipiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel
         ESP_LOGE(TAG, "Failed to add display");
         return;
     }
+    LumiBlackScreen();
 
     if (offset_x != 0 || offset_y != 0) {
         lv_display_set_offset(display_, offset_x, offset_y);
@@ -407,6 +426,9 @@ void LcdDisplay::ShowEmotion() {
 
 #if CONFIG_USE_WECHAT_MESSAGE_STYLE
 void LcdDisplay::SetupUI() {
+#if CONFIG_LUMI_EYES
+    if (SetupLumi()) return;
+#endif
     // Prevent duplicate calls - if already called, return early
     if (setup_ui_called_) {
         ESP_LOGW(TAG, "SetupUI() called multiple times, skipping duplicate call");
@@ -562,6 +584,9 @@ void LcdDisplay::SetupUI() {
 #define MAX_MESSAGES 20
 #endif
 void LcdDisplay::SetChatMessage(const char* role, const char* content) {
+#if CONFIG_LUMI_EYES
+    if (lumi_face_) { DisplayLockGuard lock(this); lumi_face_->Message(role, content); return; }
+#endif
     if (!setup_ui_called_) {
         ESP_LOGW(TAG, "SetChatMessage('%s', '%s') called before SetupUI() - message will be lost!",
                  role, content);
@@ -765,6 +790,9 @@ void LcdDisplay::SetChatMessage(const char* role, const char* content) {
 }
 
 void LcdDisplay::SetPreviewImage(std::unique_ptr<LvglImage> image) {
+#if CONFIG_LUMI_EYES
+    if (lumi_face_) return;  // eyes only
+#endif
     DisplayLockGuard lock(this);
     if (content_ == nullptr) {
         return;
@@ -854,6 +882,9 @@ void LcdDisplay::SetPreviewImage(std::unique_ptr<LvglImage> image) {
 }
 
 void LcdDisplay::RemoveChatMessage(const char* role, const char* content) {
+#if CONFIG_LUMI_EYES
+    if (lumi_face_) { DisplayLockGuard lock(this); lumi_face_->Unsay(content); return; }
+#endif
     DisplayLockGuard lock(this);
     if (content_ == nullptr || role == nullptr || content == nullptr) {
         return;
@@ -886,6 +917,9 @@ void LcdDisplay::RemoveChatMessage(const char* role, const char* content) {
 }
 
 void LcdDisplay::ClearChatMessages() {
+#if CONFIG_LUMI_EYES
+    if (lumi_face_) { DisplayLockGuard lock(this); lumi_face_->Message("system", ""); return; }
+#endif
     DisplayLockGuard lock(this);
     if (content_ == nullptr) {
         return;
@@ -903,6 +937,9 @@ void LcdDisplay::ClearChatMessages() {
 }
 #else
 void LcdDisplay::SetupUI() {
+#if CONFIG_LUMI_EYES
+    if (SetupLumi()) return;
+#endif
     // Prevent duplicate calls - if already called, return early
     if (setup_ui_called_) {
         ESP_LOGW(TAG, "SetupUI() called multiple times, skipping duplicate call");
@@ -1099,6 +1136,9 @@ void LcdDisplay::SetupUI() {
 }
 
 void LcdDisplay::SetPreviewImage(std::unique_ptr<LvglImage> image) {
+#if CONFIG_LUMI_EYES
+    if (lumi_face_) return;  // eyes only
+#endif
     DisplayLockGuard lock(this);
     if (preview_image_ == nullptr) {
         ESP_LOGE(TAG, "Preview image is not initialized");
@@ -1135,6 +1175,9 @@ void LcdDisplay::SetPreviewImage(std::unique_ptr<LvglImage> image) {
 }
 
 void LcdDisplay::SetChatMessage(const char* role, const char* content) {
+#if CONFIG_LUMI_EYES
+    if (lumi_face_) { DisplayLockGuard lock(this); lumi_face_->Message(role, content); return; }
+#endif
     if (!setup_ui_called_) {
         ESP_LOGW(TAG, "SetChatMessage('%s', '%s') called before SetupUI() - message will be lost!",
                  role, content);
@@ -1169,6 +1212,9 @@ void LcdDisplay::SetChatMessage(const char* role, const char* content) {
 }
 
 void LcdDisplay::RemoveChatMessage(const char* role, const char* content) {
+#if CONFIG_LUMI_EYES
+    if (lumi_face_) { DisplayLockGuard lock(this); lumi_face_->Unsay(content); return; }
+#endif
     DisplayLockGuard lock(this);
     if (chat_message_label_ == nullptr || content == nullptr ||
         strcmp(lv_label_get_text(chat_message_label_), content) != 0) {
@@ -1183,6 +1229,9 @@ void LcdDisplay::RemoveChatMessage(const char* role, const char* content) {
 }
 
 void LcdDisplay::ClearChatMessages() {
+#if CONFIG_LUMI_EYES
+    if (lumi_face_) { DisplayLockGuard lock(this); lumi_face_->Message("system", ""); return; }
+#endif
     DisplayLockGuard lock(this);
     // In non-wechat mode, just clear the chat message label and hide the bar
     if (chat_message_label_ != nullptr) {
@@ -1195,6 +1244,9 @@ void LcdDisplay::ClearChatMessages() {
 #endif
 
 bool LcdDisplay::SetEmotion(const char* emotion) {
+#if CONFIG_LUMI_EYES
+    if (lumi_face_) { DisplayLockGuard lock(this); lumi_face_->Emotion(emotion); return true; }
+#endif
     if (!setup_ui_called_) {
         ESP_LOGW(TAG, "SetEmotion('%s') called before SetupUI() - emotion will not be displayed!",
                  emotion);
@@ -1294,6 +1346,15 @@ bool LcdDisplay::SetEmotion(const char* emotion) {
 }
 
 void LcdDisplay::SetTheme(Theme* theme) {
+#if CONFIG_LUMI_EYES
+    if (lumi_face_) {  // always black behind the eyes; only the font follows the theme
+        current_theme_ = theme;
+        DisplayLockGuard lock(this);
+        auto t = static_cast<LvglTheme*>(theme);
+        lumi_face_->SetFont(t && t->text_font() ? t->text_font()->font() : nullptr);
+        return;
+    }
+#endif
     DisplayLockGuard lock(this);
 
     auto lvgl_theme = static_cast<LvglTheme*>(theme);
@@ -1438,6 +1499,9 @@ void LcdDisplay::SetTheme(Theme* theme) {
 }
 
 void LcdDisplay::SetHideSubtitle(bool hide) {
+#if CONFIG_LUMI_EYES
+    if (lumi_face_) return;
+#endif
     DisplayLockGuard lock(this);
     hide_subtitle_ = hide;
 
@@ -1455,3 +1519,24 @@ void LcdDisplay::SetHideSubtitle(bool hide) {
         }
     }
 }
+
+#if CONFIG_LUMI_EYES
+bool LcdDisplay::SetupLumi() {
+    if (setup_ui_called_) return true;
+    Display::SetupUI();
+    DisplayLockGuard lock(this);
+    auto lvgl_theme = static_cast<LvglTheme*>(current_theme_);
+    lumi_face_ = new lumi::Face(lv_screen_active(), width_, height_, false, lvgl_theme ? lvgl_theme->text_font()->font() : nullptr);
+    return true;
+}
+void LcdDisplay::OnDeviceState(int state) {
+    if (!lumi_face_) return;
+    DisplayLockGuard lock(this);
+    lumi_face_->State(state);
+}
+void LcdDisplay::SetPowerSaveMode(bool on) {
+    if (!lumi_face_) { LvglDisplay::SetPowerSaveMode(on); return; }
+    DisplayLockGuard lock(this);
+    lumi_face_->Sleep(on);
+}
+#endif

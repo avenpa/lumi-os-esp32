@@ -85,7 +85,10 @@ private:
         io_config.cs_gpio_num = DISPLAY_CS_PIN;
         io_config.dc_gpio_num = DISPLAY_DC_PIN;
         io_config.spi_mode = DISPLAY_SPI_MODE;
-        io_config.pclk_hz = 40 * 1000 * 1000;
+        // 20 MHz, not 40 (Lumi OS 0.0.4, 12-04): this board is wired with loose jumpers on a breadboard, and its owner saw the
+        // screen tear and fill with noise. Half the clock leaves the signal more margin on such wires; an eye frame (its changed
+        // area, at most 240x320x2 bytes) still goes out in 61 ms or less. Not a fix for a wire that comes off.
+        io_config.pclk_hz = 20 * 1000 * 1000;
         io_config.trans_queue_depth = 10;
         io_config.lcd_cmd_bits = 8;
         io_config.lcd_param_bits = 8;

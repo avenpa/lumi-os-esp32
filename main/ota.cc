@@ -4,6 +4,7 @@
 #include "protocols/protocol.h"
 #include "settings.h"
 #include "system_info.h"
+#include "lumi/bootlog.h"
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -84,6 +85,8 @@ std::unique_ptr<Http> Ota::SetupHttp() {
     http->SetHeader("User-Agent", user_agent);
     http->SetHeader("Accept-Language", Lang::CODE);
     http->SetHeader("Content-Type", "application/json");
+    // Lumi (0.0.3): why it last restarted (lumi/bootlog.h); the server's request log keeps it, so a board that crashes is seen
+    if (!lumi::BootReport().empty()) http->SetHeader("Lumi-Boot", lumi::BootReport());
 
     return http;
 }
@@ -168,6 +171,8 @@ NetworkResult<> Ota::CheckVersion() {
             activation_code_ = code->valuestring;
             has_activation_code_ = true;
         }
+        cJSON* aurl = cJSON_GetObjectItem(activation, "url");
+        activation_url_ = cJSON_IsString(aurl) ? aurl->valuestring : "";
         cJSON* challenge = cJSON_GetObjectItem(activation, "challenge");
         if (cJSON_IsString(challenge)) {
             activation_challenge_ = challenge->valuestring;
@@ -276,8 +281,29 @@ NetworkResult<> Ota::CheckVersion() {
         ESP_LOGW(TAG, "No firmware section found!");
     }
 
+    // Lumi: newer models for this build (the server compared the "assets" this device said it has, 11-27): fetched on the next boot.
+    // 0.0.2: its name model (MultiNet) comes this way to a board whose assets had only "Hi ESP" (12-01)
+    assets_url_.clear();
+    cJSON *assets = cJSON_GetObjectItem(root, "assets");
+    if (cJSON_IsObject(assets)) {
+        cJSON *download_url = cJSON_GetObjectItem(assets, "download_url");
+        if (cJSON_IsString(download_url) && strncmp(download_url->valuestring, "http", 4) == 0) {
+            assets_url_ = download_url->valuestring;
+            ESP_LOGI(TAG, "Newer assets offered: %s", assets_url_.c_str());
+        }
+    }
+
     cJSON_Delete(root);
     return {};
+}
+
+bool Ota::UseSavedWebsocketConfig() {
+    Settings settings("websocket", false);
+    if (settings.GetString("url").empty() || settings.GetString("token").empty()) {
+        return false;
+    }
+    has_websocket_config_ = true;
+    return true;
 }
 
 void Ota::MarkCurrentVersionValid() {

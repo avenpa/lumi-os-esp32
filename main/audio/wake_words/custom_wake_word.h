@@ -36,6 +36,13 @@ public:
     bool GetWakeWordOpus(std::vector<uint8_t>& opus);
     const std::string& GetLastDetectedWakeWord() const { return last_detected_wake_word_; }
     std::vector<std::string> GetWakeWords() const override;
+    // Lumi (CONFIG_LUMI_LINK): what it answers to is its name. The phrases kept in NVS lumi/wake_en and lumi/wake_cn (the server's, from the
+    // name the owner gave it; Lumi's own until then) on the model of the language it runs: the Chinese one (pinyin) for a Korean board with
+    // cn phrases, else the English one. Reload() takes them again, after a new name or language (any task: it waits for the audio's lock).
+    bool Reload();
+    // Between phrases (the VAD heard no one for a while): drop the half-heard audio and the model's state, as after a phrase
+    void Rest();
+    const std::string& Language() const { return language_; }
 
 private:
     struct Command {
@@ -72,6 +79,10 @@ private:
 
     void FeedSamples(const int16_t* data, size_t samples, bool mono);
     void ParseWakenetModelConfig();
+    bool LoadModel();  // input_buffer_mutex_ held
+#if CONFIG_LUMI_LINK
+    void LumiPhrases();
+#endif
 };
 
 #endif

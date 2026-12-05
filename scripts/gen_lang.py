@@ -173,13 +173,115 @@ def generate_header(lang_code, output_path):
     with open(output_path, 'w', encoding='utf-8') as f:
         f.write(content)
 
+# Lumi: one build with several languages, the one in use picked at run time
+# (Lang::Use, kept in NVS lumi/lang by the firmware). Lang::CODE, Lang::Strings::* and the language's Lang::Sounds::* are plain
+# variables that Use() points at the language's own: code that reads them is unchanged (const char*, std::string_view).
+# Their sounds are embedded under the names <lang>_<name>.ogg (main/CMakeLists.txt copies them so), e.g. _binary_ko_kr_0_ogg_start.
+MULTI_TEMPLATE = """// Auto-generated language config: {codes}, picked at run time (Lang::Use), {first} until then
+#pragma once
+
+#include <cstring>
+#include <string_view>
+
+#ifndef {first_font}
+    #define {first_font}
+#endif
+#define LANG_MULTI 1
+
+namespace Lang {{
+    inline constexpr const char* CODES[] = {{ {codes_q} }};
+    inline constexpr int COUNT = {count};
+    inline const char* CODE = "{first}";
+
+    namespace Strings {{
+{strings}
+    }}
+
+    namespace Sounds {{
+{externs}
+{sounds}
+    }}
+
+    /** Use one of CODES from now on; false (nothing changed) when it isn't built in. */
+    inline bool Use(const char* code) {{
+        if (!code) return false;
+{use}
+        return false;
+    }}
+}}
+"""
+
+def lang_data(assets_dir, lang_code, base):
+    path = os.path.join(assets_dir, 'locales', lang_code, 'language.json')
+    with open(path, 'r', encoding='utf-8') as f:
+        data = json.load(f)
+    strings = dict(base.get('strings', {}))
+    strings.update(data['strings'])
+    return strings
+
+def c_str(v):
+    return json.dumps(v, ensure_ascii=False)  # a C string literal: quotes, backslashes and newlines escaped
+
+def generate_multi(codes, output_path, lumi):
+    main_dir = os.path.dirname(output_path)
+    if os.path.basename(main_dir) == 'assets':
+        main_dir = os.path.dirname(main_dir)
+    assets_dir = os.path.join(main_dir, 'assets')
+    base = load_base_language(assets_dir)
+    per = {c: lang_data(assets_dir, c, base) for c in codes}
+    keys = sorted(set().union(*[set(v) for v in per.values()]))
+    names = set(get_sound_files(os.path.join(assets_dir, 'locales', 'en-US')))
+    for c in codes:
+        names.update(get_sound_files(os.path.join(assets_dir, 'locales', c)))
+        if lumi:
+            names.update(get_sound_files(os.path.join(assets_dir, 'lumi', c)))
+    names = sorted(os.path.splitext(n)[0] for n in names)
+    common = sorted(os.path.splitext(n)[0] for n in get_sound_files(os.path.join(assets_dir, 'common')))
+    sym = lambda c: c.replace('-', '_').lower()
+    first = codes[0]
+    strings = [f'        inline const char* {k.upper()} = {c_str(per[first].get(k, base["strings"].get(k, "")))};' for k in keys]
+    externs, sounds = [], []
+    for c in codes:
+        for n in names:
+            externs.append(f'        extern const char ogg_{sym(c)}_{n}_start[] asm("_binary_{sym(c)}_{n}_ogg_start");')
+            externs.append(f'        extern const char ogg_{sym(c)}_{n}_end[] asm("_binary_{sym(c)}_{n}_ogg_end");')
+    for n in names:
+        sounds.append(f'        inline std::string_view OGG_{n.upper()} {{ ogg_{sym(first)}_{n}_start, static_cast<size_t>(ogg_{sym(first)}_{n}_end - ogg_{sym(first)}_{n}_start) }};')
+    for n in common:
+        externs.append(f'        extern const char ogg_{n}_start[] asm("_binary_{n}_ogg_start");')
+        externs.append(f'        extern const char ogg_{n}_end[] asm("_binary_{n}_ogg_end");')
+        sounds.append(f'        inline const std::string_view OGG_{n.upper()} {{ ogg_{n}_start, static_cast<size_t>(ogg_{n}_end - ogg_{n}_start) }};')
+    use = []
+    for i, c in enumerate(codes):
+        use.append(f'        if (strcmp(code, "{c}") == 0) {{')
+        use.append(f'            CODE = CODES[{i}];')
+        for k in keys:
+            use.append(f'            Strings::{k.upper()} = {c_str(per[c].get(k, base["strings"].get(k, "")))};')
+        for n in names:
+            use.append(f'            Sounds::OGG_{n.upper()} = {{ Sounds::ogg_{sym(c)}_{n}_start, static_cast<size_t>(Sounds::ogg_{sym(c)}_{n}_end - Sounds::ogg_{sym(c)}_{n}_start) }};')
+        use.append('            return true;')
+        use.append('        }')
+    content = MULTI_TEMPLATE.format(codes=", ".join(codes), first=first, first_font=sym(first), codes_q=", ".join(f'"{c}"' for c in codes),
+                                    count=len(codes), strings="\n".join(strings), externs="\n".join(externs), sounds="\n".join(sounds), use="\n".join(use))
+    print(f"Languages {', '.join(codes)}: {len(keys)} strings, {len(names)} sounds each, {len(common)} common")
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    with open(output_path, 'w', encoding='utf-8') as f:
+        f.write(content)
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Generate language configuration header file with en-US fallback")
     parser.add_argument("--language", required=True, help="Language code (e.g: zh-CN, en-US, ja-JP)")
+    parser.add_argument("--languages", default="", help="Lumi: several codes (the first is used until Lang::Use), e.g. en-US,ko-KR")
+    parser.add_argument("--lumi", action="store_true", help="Lumi's own voice prompts (assets/lumi/<lang>) count as sounds too")
     parser.add_argument("--output", required=True, help="Output header file path")
     args = parser.parse_args()
 
     try:
+        codes = [c for c in args.languages.split(",") if c]
+        if len(codes) > 1:
+            generate_multi(codes, args.output, args.lumi)
+            print(f"Successfully generated language config file: {args.output}")
+            raise SystemExit(0)
         generate_header(args.language, args.output)
         print(f"Successfully generated language config file: {args.output}")
     except Exception as e:

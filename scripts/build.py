@@ -353,6 +353,19 @@ def _wake_word_sdkconfig_options(
         options.append("CONFIG_WAKE_WORD_DISABLED=y")
         return normalized, options, ["CONFIG_WAKE_WORD_DISABLED"]
 
+    if normalized == "lumi":  # Lumi: its name on the device (MultiNet custom words on the English model, which hears 루미야 on a Korean board too: 11/12 in the emulator where the Chinese model's pinyin heard 8/12, 12-01. The phrases: main/audio/wake_words/custom_wake_word.cc, the owner's name from the server)
+        if target not in _AFE_WAKE_WORD_TARGETS:
+            raise ValueError(f"Lumi's name needs MultiNet (ESP32-S3/P4/S31 with PSRAM), not {target}")
+        options.extend((
+            "CONFIG_USE_CUSTOM_WAKE_WORD=y",
+            'CONFIG_CUSTOM_WAKE_WORD="hey lumi"',
+            'CONFIG_CUSTOM_WAKE_WORD_DISPLAY="Hey Lumi"',
+            "CONFIG_CUSTOM_WAKE_WORD_THRESHOLD=20",
+            "CONFIG_SR_MN_EN_MULTINET7_QUANT=y",
+            "CONFIG_SR_MN_CN_NONE=y",
+        ))
+        return normalized, options, ["CONFIG_USE_CUSTOM_WAKE_WORD", "CONFIG_SR_MN_EN_MULTINET7_QUANT", "CONFIG_SR_MN_CN_NONE"]
+
     if target not in _ESP_WAKE_WORD_TARGETS | _AFE_WAKE_WORD_TARGETS:
         raise ValueError(f"Wake-word selection is not supported for target {target}")
     if not _WAKE_WORD_MODEL_PATTERN.fullmatch(normalized):

@@ -23,6 +23,9 @@
 #include "lvgl_image.h"
 #include "lvgl_theme.h"
 #include "settings.h"
+#if CONFIG_LUMI_EYES
+#include "lumi/link.h"
+#endif
 
 #define TAG "MCP"
 
@@ -64,6 +67,11 @@ void McpServer::AddCommonTools() {
             [&board](const PropertyList& properties) -> ReturnValue {
                 auto codec = board.GetAudioCodec();
                 codec->SetOutputVolume(properties["volume"].value<int>());
+#if CONFIG_LUMI_EYES
+                // set from the phone's page or by Lumi: the bar its own keys show, so whoever is by it sees why it got louder (12-01:
+                // the page showed "Volume 80" over its picture of the screen while the screen showed nothing)
+                lumi::ShowLevel(properties["volume"].value<int>());
+#endif
                 return true;
             });
 
@@ -75,12 +83,17 @@ void McpServer::AddCommonTools() {
                     uint8_t brightness =
                         static_cast<uint8_t>(properties["brightness"].value<int>());
                     backlight->SetBrightness(brightness, true);
+#if CONFIG_LUMI_EYES
+                    lumi::ShowLevel(brightness);
+#endif
                     return true;
                 });
     }
 
 #ifdef HAVE_LVGL
-    auto display = board.GetDisplay();
+    [[maybe_unused]] auto display = board.GetDisplay();
+#if !CONFIG_LUMI_EYES  // Lumi's eyes are on black whatever the theme (LcdDisplay::SetTheme takes only its font): a light/dark tool changed nothing
+                      // a person could see, yet the page drew it as a setting and Lumi could say it had switched it (12-01)
     if (display && display->GetTheme() != nullptr) {
         AddTool("self.screen.set_theme",
                 "Set the theme of the screen. The theme can be `light` or `dark`.",
@@ -96,6 +109,7 @@ void McpServer::AddCommonTools() {
                     return false;
                 });
     }
+#endif
 
     auto camera = board.GetCamera();
     if (camera) {

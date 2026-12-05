@@ -50,6 +50,17 @@ bool Assets::FindPartition(Assets* assets) {
     return true;
 }
 
+std::string Assets::Identity() const {
+    if (partition_ == nullptr) return "";
+    uint8_t h[12] = {};
+    if (esp_partition_read(partition_, 0, h, sizeof(h)) != ESP_OK) return "";
+    // An erased header (a download cut off: Download writes the header last, after the first sector was erased) is named too, as all f:
+    // the server then offers the build's again, instead of leaving it without its models and fonts until a USB install.
+    char out[25];
+    for (int i = 0; i < 12; i++) snprintf(out + i * 2, 3, "%02x", h[i]);
+    return out;
+}
+
 bool Assets::Apply(bool refresh_display_theme) {
     return strategy_ ? strategy_->Apply(this, refresh_display_theme) : false;
 }
@@ -169,8 +180,8 @@ bool Assets::LvglStrategy::InitializePartition(Assets* assets) {
     uint32_t stored_len = *(uint32_t*)(header + 8);
 
     if (stored_len == 0 || stored_len > assets->partition_->size - 12) {
-        ESP_LOGD(TAG, "The stored_len (0x%lx) is greater than the partition size (0x%lx) - 12",
-                 stored_len, assets->partition_->size);
+        ESP_LOGW(TAG, "No assets in the partition: stored_len 0x%lx, partition size 0x%lx, files %lu",  // was LOGD: a missing font was silent
+                 stored_len, assets->partition_->size, stored_files);
         return false;
     }
 

@@ -5,12 +5,15 @@
 #include "system_info.h"
 #include "settings.h"
 #include "assets/lang_config.h"
+#include "lumi/link.h"
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <esp_network.h>
 #include <esp_log.h>
 #include <esp_mac.h>
+#include <esp_event.h>
+#include <esp_wifi.h>
 #include <utility>
 
 #include <material_symbols.h>
@@ -25,6 +28,8 @@ static const char *TAG = "WifiBoard";
 
 // Connection timeout in seconds
 static constexpr int CONNECT_TIMEOUT_SEC = 60;
+// While the setup hotspot is open and a network is saved: how often to give it up and try the saved network again
+static constexpr int CONFIG_RETRY_SEC = 90;
 
 WifiBoard::WifiBoard() {
     // Create connection timeout timer
@@ -36,12 +41,25 @@ WifiBoard::WifiBoard() {
         .skip_unhandled_events = true
     };
     esp_timer_create(&timer_args, &connect_timer_);
+
+    esp_timer_create_args_t retry_args = {
+        .callback = OnConfigRetryTimer,
+        .arg = this,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "wifi_retry_timer",
+        .skip_unhandled_events = true
+    };
+    esp_timer_create(&retry_args, &config_retry_timer_);
 }
 
 WifiBoard::~WifiBoard() {
     if (connect_timer_) {
         esp_timer_stop(connect_timer_);
         esp_timer_delete(connect_timer_);
+    }
+    if (config_retry_timer_) {
+        esp_timer_stop(config_retry_timer_);
+        esp_timer_delete(config_retry_timer_);
     }
 }
 
@@ -54,7 +72,11 @@ void WifiBoard::StartNetwork() {
 
     // Initialize WiFi manager
     WifiManagerConfig config;
+#if CONFIG_LUMI_EYES
+    config.ssid_prefix = "Lumi";
+#else
     config.ssid_prefix = "Xiaozhi";
+#endif
     config.language = Lang::CODE;
     config.show_ota_config = true;
     config.show_sleep_config = true;
@@ -119,6 +141,9 @@ void WifiBoard::OnNetworkEvent(NetworkEvent event, const std::string& data) {
         case NetworkEvent::Connected:
             // Stop timeout timer
             esp_timer_stop(connect_timer_);
+            esp_timer_stop(config_retry_timer_);
+            auto_retry_ = false;
+            config_announced_ = false;
 #ifdef CONFIG_USE_ESP_BLUFI_WIFI_PROVISIONING
             // make sure blufi resources has been released
             Blufi::GetInstance().deinit();
@@ -142,6 +167,7 @@ void WifiBoard::OnNetworkEvent(NetworkEvent event, const std::string& data) {
         case NetworkEvent::WifiConfigModeExit:
             ESP_LOGI(TAG, "WiFi config mode exited");
             in_config_mode_ = false;
+            esp_timer_stop(config_retry_timer_);
             // Try to connect with the new credentials
             TryWifiConnect();
             break;
@@ -164,11 +190,66 @@ void WifiBoard::OnWifiConnectTimeout(void* arg) {
     ESP_LOGW(TAG, "WiFi connection timeout, entering config mode");
 
     WifiManager::GetInstance().StopStation();
+    // Keep the saved network: the hotspot is for setup, but if nobody comes we go back and try again (see below)
+    board->auto_retry_ = !SsidManager::GetInstance().GetSsidList().empty();
     board->StartWifiConfigMode();
 }
 
+void WifiBoard::OnConfigRetryTimer(void* arg) {
+    auto* board = static_cast<WifiBoard*>(arg);
+    if (!board->in_config_mode_ || !WifiManager::GetInstance().IsConfigMode()) {
+        esp_timer_stop(board->config_retry_timer_);
+        return;
+    }
+    // Someone is on the hotspot (a phone on the setup page): leave them alone, look again next time.
+    wifi_sta_list_t list;
+    if (esp_wifi_ap_get_sta_list(&list) == ESP_OK && list.num > 0) {
+        ESP_LOGI(TAG, "Setup hotspot in use (%d), not retrying the saved network", list.num);
+        return;
+    }
+    if (board->retry_busy_) return;
+    board->retry_busy_ = true;
+    // Closing the hotspot stops the web server and joins other tasks: not in the timer task.
+    xTaskCreate([](void* a) {
+        auto* b = static_cast<WifiBoard*>(a);
+        ESP_LOGI(TAG, "Setup hotspot idle, trying the saved network again");
+        // Leaving config mode fires ConfigModeExit, which calls TryWifiConnect (station + 60 s timeout)
+        WifiManager::GetInstance().StopConfigAp();
+        b->retry_busy_ = false;
+        vTaskDelete(NULL);
+    }, "wifi_retry", 6144, board, 2, NULL);
+}
+
+#if CONFIG_LUMI_EYES
+// Two QRs, one after the other. First the hotspot (WIFI:): the phone camera joins it. iPhones that join this way
+// usually don't open the setup page by themselves (no captive-portal sheet; joining from Settings does show it),
+// so once a phone is on the hotspot the card turns into the page's address: the camera opens it in the browser.
+// Back to the first one when the last phone leaves.
+static bool LumiSetupQr(bool joined) {
+    auto& wifi_manager = WifiManager::GetInstance();
+    if (joined) {
+        std::string url = wifi_manager.GetApWebUrl();
+        if (url.empty()) url = "http://192.168.4.1";
+        std::string host = url.rfind("http://", 0) == 0 ? url.substr(7) : url;
+        return lumi::ShowQr(url.c_str(), lumi::Tr("한 번 더 스캔하면 설정이 열려요", "Scan again to open setup"),
+                            host.c_str(), lumi::Tr("한 번 더", "Once more"));
+    }
+    std::string ssid = wifi_manager.GetApSsid();
+    std::string qr = "WIFI:T:nopass;S:" + ssid + ";;";
+    return !ssid.empty() && lumi::ShowQr(qr.c_str(), lumi::Tr("카메라로 스캔해 주세요", "Scan with your phone camera"),
+                                         ssid.c_str(), lumi::Tr("스캔해 주세요", "Scan me"));
+}
+#endif
+
 void WifiBoard::StartWifiConfigMode() {
     in_config_mode_ = true;
+    esp_timer_stop(config_retry_timer_);
+    if (auto_retry_) {
+        esp_timer_start_periodic(config_retry_timer_, CONFIG_RETRY_SEC * 1000000ULL);
+    }
+    // The setup card and its sound come once; a retry that ends up here again shows the card quietly.
+    const bool announce = !config_announced_;
+    config_announced_ = true;
     // Transition to wifi configuring state
     Application::GetInstance().SetDeviceState(kDeviceStateWifiConfiguring);
 #ifdef CONFIG_USE_HOTSPOT_WIFI_PROVISIONING
@@ -176,16 +257,45 @@ void WifiBoard::StartWifiConfigMode() {
 
     wifi_manager.StartConfigAp();
 
+#if CONFIG_LUMI_EYES
+    // A phone joining or leaving the hotspot flips the card between the two QRs (see LumiSetupQr).
+    static bool hooked = false;
+    if (!hooked) {
+        hooked = true;
+        esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, [](void*, esp_event_base_t, int32_t id, void*) {
+            if (id != WIFI_EVENT_AP_STACONNECTED && id != WIFI_EVENT_AP_STADISCONNECTED) return;
+            bool joined = id == WIFI_EVENT_AP_STACONNECTED;
+            wifi_sta_list_t list;
+            if (!joined && esp_wifi_ap_get_sta_list(&list) == ESP_OK) joined = list.num > 0;
+            Application::GetInstance().Schedule([joined]() {
+                if (Application::GetInstance().GetDeviceState() == kDeviceStateWifiConfiguring) LumiSetupQr(joined);
+            });
+        }, nullptr);
+    }
+#endif
+
     // Show config prompt after a short delay
-    Application::GetInstance().Schedule([&wifi_manager]() {
+    Application::GetInstance().Schedule([&wifi_manager, announce]() {
+#if CONFIG_LUMI_EYES
+        // Lumi: QR first, words only when the screen is too small for one. Not if setup already ended meanwhile
+        // (the card would stay up: the face only takes it down on a state change).
+        if (Application::GetInstance().GetDeviceState() != kDeviceStateWifiConfiguring) return;
+        if (LumiSetupQr(false)) {
+            Board::GetInstance().GetDisplay()->SetStatus(Lang::Strings::WIFI_CONFIG_MODE);
+            if (announce) Application::GetInstance().PlaySound(Lang::Sounds::OGG_WIFICONFIG);
+            return;
+        }
+#endif
         std::string hint = Lang::Strings::CONNECT_TO_HOTSPOT;
         hint += wifi_manager.GetApSsid();
         hint += Lang::Strings::ACCESS_VIA_BROWSER;
         hint += wifi_manager.GetApWebUrl();
 
-        Application::GetInstance().Alert(Lang::Strings::WIFI_CONFIG_MODE, hint.c_str(), "gear", Lang::Sounds::OGG_WIFICONFIG);
+        Application::GetInstance().Alert(Lang::Strings::WIFI_CONFIG_MODE, hint.c_str(), "gear",
+                                     announce ? Lang::Sounds::OGG_WIFICONFIG : std::string_view());
     });
 #elif CONFIG_USE_ESP_BLUFI_WIFI_PROVISIONING
+    (void)announce;
     auto &blufi = Blufi::GetInstance();
     // initialize esp-blufi protocol
     blufi.init();
@@ -194,6 +304,7 @@ void WifiBoard::StartWifiConfigMode() {
 
 void WifiBoard::EnterWifiConfigMode() {
     ESP_LOGI(TAG, "EnterWifiConfigMode called");
+    auto_retry_ = false;  // the user asked for setup: the hotspot stays until they are done
     GetDisplay()->ShowNotification(Lang::Strings::ENTERING_WIFI_CONFIG_MODE);
 
     auto& app = Application::GetInstance();

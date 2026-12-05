@@ -47,6 +47,13 @@ set(INCLUDE_DIRS "." "display" "display/lvgl_display" "display/lvgl_display/jpg"
 
 # Add board common files
 list(APPEND SOURCES
+    "lumi/eyes.cc"
+    "lumi/face.cc"
+    "lumi/body.cc"
+    "lumi/link.cc"
+    "lumi/improv.cc"
+    "lumi/bootlog.cc"
+    "lumi/third/lumiqr.c"
     "boards/common/board.cc"
     "boards/common/wifi_board.cc"
     "boards/common/ml307_board.cc"
@@ -668,6 +675,11 @@ elseif(CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_LCD)
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_16_4)
     set(BUILTIN_ICON_FONT font_material_symbols_16_4)
     set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_32)
+elseif(CONFIG_BOARD_TYPE_LUMI_QEMU)
+    set(BOARD_DIR "lumi-qemu")
+    set(BUILTIN_TEXT_FONT font_noto_sans_basic_16_4)
+    set(BUILTIN_ICON_FONT font_material_symbols_16_4)
+    set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_32)
 elseif(CONFIG_BOARD_TYPE_LILYGO_T_CIRCLE_S3)
     set(BOARD_DIR "lilygo/t-circle-s3")
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_16_4)
@@ -1134,6 +1146,56 @@ if(NOT LANG_DIR STREQUAL "en-US")
     endforeach()
 endif()
 
+# Lumi: its own voice prompts (assets/lumi/<lang>/*.ogg, host/prompts/make.py) take the place of xiaozhi's of the same name
+# (the setup is the QR on the screen, not a code typed in a control panel)
+if(CONFIG_LUMI_EYES)
+    file(GLOB LUMI_SOUNDS ${CMAKE_CURRENT_SOURCE_DIR}/assets/lumi/${LANG_DIR}/*.ogg)
+    foreach(LUMI_SOUND ${LUMI_SOUNDS})
+        get_filename_component(FILENAME ${LUMI_SOUND} NAME)
+        string(REPLACE "." "\\." FILENAME_RE ${FILENAME})
+        list(FILTER LANG_SOUNDS EXCLUDE REGEX "/${FILENAME_RE}$")
+        list(APPEND LANG_SOUNDS ${LUMI_SOUND})
+        message(STATUS "Lumi voice prompt: ${FILENAME}")
+    endforeach()
+endif()
+
+# Lumi: Korean and English in one build, the one in use picked at run time
+# (Lang::Use, NVS lumi/lang, the server's "lang" message). Each language's prompts (en-US, then its own, then Lumi's, as above) are
+# copied to the build as <lang>_<name>.ogg so both are embedded under their own names (scripts/gen_lang.py --languages).
+set(LUMI_LANGS "")
+set(LUMI_LANG_ARGS "")
+if(CONFIG_LUMI_EYES)
+    set(LUMI_LANGS ${LANG_DIR})
+    foreach(L "en-US" "ko-KR")
+        if(NOT L IN_LIST LUMI_LANGS)
+            list(APPEND LUMI_LANGS ${L})
+        endif()
+    endforeach()
+    set(LANG_SOUNDS "")
+    foreach(L ${LUMI_LANGS})
+        string(REPLACE "-" "_" LSYM ${L})
+        string(TOLOWER ${LSYM} LSYM)
+        file(GLOB L_BASE ${CMAKE_CURRENT_SOURCE_DIR}/assets/locales/en-US/*.ogg)
+        file(GLOB L_OWN ${CMAKE_CURRENT_SOURCE_DIR}/assets/locales/${L}/*.ogg)
+        file(GLOB L_LUMI ${CMAKE_CURRENT_SOURCE_DIR}/assets/lumi/${L}/*.ogg)
+        set(L_NAMES "")
+        foreach(F ${L_BASE} ${L_OWN} ${L_LUMI})
+            get_filename_component(N ${F} NAME)
+            set(L_FILE_${N} ${F})  # the last one wins: Lumi's, else the language's own, else en-US
+            list(APPEND L_NAMES ${N})
+        endforeach()
+        list(REMOVE_DUPLICATES L_NAMES)
+        foreach(N ${L_NAMES})
+            configure_file(${L_FILE_${N}} ${CMAKE_BINARY_DIR}/lang_sounds/${LSYM}_${N} COPYONLY)
+            list(APPEND LANG_SOUNDS ${CMAKE_BINARY_DIR}/lang_sounds/${LSYM}_${N})
+            unset(L_FILE_${N})
+        endforeach()
+    endforeach()
+    string(REPLACE ";" "," LUMI_LANGS_ARG "${LUMI_LANGS}")
+    set(LUMI_LANG_ARGS "--languages=${LUMI_LANGS_ARG}" "--lumi")
+    message(STATUS "Lumi languages: ${LUMI_LANGS_ARG}")
+endif()
+
 file(GLOB COMMON_SOUNDS ${CMAKE_CURRENT_SOURCE_DIR}/assets/common/*.ogg)
 
 # If target chip is ESP32, exclude specific files to avoid build errors
@@ -1294,10 +1356,12 @@ add_custom_command(
     OUTPUT ${LANG_HEADER}
     COMMAND python ${PROJECT_DIR}/scripts/gen_lang.py
             --language "${LANG_DIR}"
+            ${LUMI_LANG_ARGS}
             --output "${LANG_HEADER}"
     DEPENDS
         ${LANG_JSON}
         ${CMAKE_CURRENT_SOURCE_DIR}/assets/locales/en-US/language.json
+        ${CMAKE_CURRENT_SOURCE_DIR}/assets/locales/ko-KR/language.json
         ${PROJECT_DIR}/scripts/gen_lang.py
     COMMENT "Generating ${LANG_DIR} language config"
 )
@@ -1422,6 +1486,11 @@ function(build_default_assets_bin)
         set(COMMON_TEXT_FONT_FILE "${NOTO_FONTS_PATH}/cbin/${COMMON_TEXT_FONT}.bin")
         if(EXISTS "${COMMON_TEXT_FONT_FILE}")
             list(APPEND DEFAULT_ASSETS_DEPENDENCIES "${COMMON_TEXT_FONT_FILE}")
+        endif()
+        # Lumi: the same font with all 2350 KS X 1001 Hangul syllables (scripts/build_default_assets.py takes it first)
+        set(LUMI_TEXT_FONT_FILE "${CMAKE_CURRENT_SOURCE_DIR}/assets/lumi/fonts/${COMMON_TEXT_FONT}.bin")
+        if(EXISTS "${LUMI_TEXT_FONT_FILE}")
+            list(APPEND DEFAULT_ASSETS_DEPENDENCIES "${LUMI_TEXT_FONT_FILE}")
         endif()
         if(EXISTS "${NOTO_FONTS_PATH}/manifest.json")
             list(APPEND DEFAULT_ASSETS_DEPENDENCIES "${NOTO_FONTS_PATH}/manifest.json")
@@ -1592,4 +1661,13 @@ if ("${size}" AND "${offset}")
     endif()
 else()
     message(STATUS "Assets partition not found, using v1 partition table")
+endif()
+
+# Lumi (0.0.3, lumi/bootlog.cc): a crash is written down for the next boot before the panic handler prints it and restarts
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")
+
+# Lumi in QEMU (boards/lumi-qemu): ESP-IDF's esp_adc calibrates the ADC in a constructor at boot and waits for an ADC event that
+# QEMU's esp32s3 never raises. The board leaves that one call empty (lumi_qemu_board.cc __wrap_adc_calc_hw_calibration_code).
+if(CONFIG_BOARD_TYPE_LUMI_QEMU)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=adc_calc_hw_calibration_code")
 endif()

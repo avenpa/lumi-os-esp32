@@ -42,6 +42,9 @@ public:
     bool GetAssetData(const std::string& name, void*& ptr, size_t& size);
 
     inline bool partition_valid() const { return partition_valid_; }
+    // Lumi: which assets it has, the partition's first 12 bytes in hex (file count, checksum, length; all f when erased; "" with no partition): the OTA check sends it, the
+    // server offers newer models when the build's are other ones (11-27)
+    std::string Identity() const;
     inline std::string default_assets_url() const { return default_assets_url_; }
     inline TextFontCapability text_font_capability() const { return text_font_capability_; }
 

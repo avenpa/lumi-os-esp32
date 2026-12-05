@@ -1,8 +1,33 @@
 menu "Xiaozhi Assistant"
 
+menu "Lumi"
+    config LUMI_EYES
+        bool "Show only Lumi's eyes on the screen"
+        default y
+        help
+            Replaces the chat screen with Lumi's eyes on black. Text appears only for Wi-Fi setup,
+            the activation code, updates and errors.
+
+    config LUMI_LINK
+        bool "Stay reachable from the owner's phone between conversations"
+        depends on LUMI_EYES
+        default y
+        help
+            A small WebSocket to the server (only when it offers "lumi_ctl") so the Lumi app can change
+            the face, volume and motors or make the device speak at any time. Closed during conversations.
+
+    config LUMI_SERVO_GPIOS
+        string "Servo GPIOs (comma separated, e.g. 38,39)"
+        default ""
+        help
+            Plain PWM servos wired to these pins. First setup moves each one and asks which part
+            of the body moved. A PCA9685 board on I2C is found by itself.
+endmenu
+
+
 config OTA_URL
     string "Default OTA URL"
-    default "https://api.tenclass.net/xiaozhi/ota/"
+    default "https://device.avenpa.com/xiaozhi/ota/"
     help
         The application will access this URL to check for new firmwares and server address.
 
@@ -35,7 +60,7 @@ config CUSTOM_ASSETS_FILE
 
 choice
     prompt "Default Language"
-    default LANGUAGE_EN_US
+    default LANGUAGE_KO_KR # Lumi: Korean first (its screens, voice prompts and the Wi-Fi page); English with LANGUAGE_EN_US
     help
         Select device display language
 
@@ -177,6 +202,9 @@ choice BOARD_TYPE
         depends on IDF_TARGET_ESP32S3
     config BOARD_TYPE_BREAD_COMPACT_WIFI_LCD
         bool "Bread Compact Wi-Fi + LCD (面包板)"
+        depends on IDF_TARGET_ESP32S3
+    config BOARD_TYPE_LUMI_QEMU
+        bool "Lumi in QEMU (esp32s3, virtual RGB panel 240x320, Ethernet)"
         depends on IDF_TARGET_ESP32S3
     config BOARD_TYPE_BREAD_COMPACT_WIFI_CAM
         bool "Bread Compact Wi-Fi + LCD + Camera (面包板)"

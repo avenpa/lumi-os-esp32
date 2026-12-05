@@ -9,6 +9,12 @@
 class WifiBoard : public Board {
 protected:
     esp_timer_handle_t connect_timer_ = nullptr;
+    // After a connect timeout the setup hotspot opens, but a saved network is not forgotten: while nobody is using the
+    // portal, this timer drops the hotspot and tries the saved network again (router rebooting, out of range, ...).
+    esp_timer_handle_t config_retry_timer_ = nullptr;
+    bool auto_retry_ = false;          // the hotspot was opened by a timeout (not by the user asking for setup)
+    bool config_announced_ = false;    // the setup card/sound was shown once already; retries come back quietly
+    volatile bool retry_busy_ = false;
     bool in_config_mode_ = false;
     NetworkEventCallback network_event_callback_ = nullptr;
 
@@ -35,6 +41,11 @@ protected:
      * WiFi connection timeout callback
      */
     static void OnWifiConnectTimeout(void* arg);
+
+    /**
+     * Setup hotspot has been idle: leave it and try the saved network again
+     */
+    static void OnConfigRetryTimer(void* arg);
 
 public:
     WifiBoard();

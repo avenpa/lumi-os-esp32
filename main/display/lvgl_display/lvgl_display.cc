@@ -14,6 +14,10 @@
 #include "lvgl_display.h"
 #include "lvgl_theme.h"
 #include "settings.h"
+#if CONFIG_LUMI_EYES
+#include "lumi/face.h"
+#include <cctype>
+#endif
 
 #define TAG "Display"
 
@@ -149,6 +153,9 @@ void LvglDisplay::SetStatus(const char* status) {
     }
     DisplayLockGuard lock(this);
     if (status_label_ == nullptr) {
+#if CONFIG_LUMI_EYES
+        if (lumi::Face::active) return;  // Lumi's face has no status bar: not a fault (this warned on every state change)
+#endif
         if (setup_ui_called_) {
             ESP_LOGW(TAG,
                      "SetStatus('%s') failed: status_label_ is nullptr (SetupUI() was called but "
@@ -169,6 +176,24 @@ void LvglDisplay::ShowNotification(const std::string& notification, int duration
 }
 
 void LvglDisplay::ShowNotification(const char* notification, int duration_ms) {
+#if CONFIG_LUMI_EYES
+    // Lumi has no status bar: notices go to the face's pill, volume as a bar with its number.
+    if (lumi::Face::active) {
+        DisplayLockGuard lock(this);
+        std::string n = notification ? notification : "";
+        const std::string vol = Lang::Strings::VOLUME;
+        if (n.rfind(vol, 0) == 0 && n.size() > vol.size() && isdigit((unsigned char)n[vol.size()])) {
+            lumi::Face::active->Level(atoi(n.c_str() + vol.size()), duration_ms);
+        } else if (n == Lang::Strings::MUTED) {
+            lumi::Face::active->Level(0, duration_ms);
+        } else if (n == Lang::Strings::MAX_VOLUME) {
+            lumi::Face::active->Level(100, duration_ms);
+        } else {
+            lumi::Face::active->Notify(n.c_str(), duration_ms);
+        }
+        return;
+    }
+#endif
     if (!setup_ui_called_) {
         ESP_LOGW(TAG, "ShowNotification('%s') called before SetupUI() - message will be lost!",
                  notification);

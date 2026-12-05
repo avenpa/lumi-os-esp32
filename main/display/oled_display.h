@@ -6,6 +6,8 @@
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
 
+namespace lumi { class Face; }
+
 class OledDisplay : public LvglDisplay {
 private:
     esp_lcd_panel_io_handle_t panel_io_ = nullptr;
@@ -20,6 +22,8 @@ private:
     lv_obj_t* side_bar_ = nullptr;
     lv_obj_t* emotion_label_ = nullptr;
     lv_obj_t* chat_message_label_ = nullptr;
+    lumi::Face* lumi_face_ = nullptr;  // CONFIG_LUMI_EYES
+    bool SetupLumi();
 
     virtual bool Lock(int timeout_ms = 0) override;
     virtual void Unlock() override;
@@ -38,6 +42,7 @@ public:
     virtual bool SetEmotion(const char* emotion) override;
     virtual void SetTheme(Theme* theme) override;
     virtual bool IsMonochrome() const override { return true; }
+    virtual void OnDeviceState(int state) override;
     void SetPowerSaveMode(bool on) override;
 };
 

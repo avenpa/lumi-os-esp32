@@ -1,0 +1,37 @@
+{
+    "type": "lumi-qemu",
+    "target": "esp32s3",
+    "builds": [
+        {
+            "name": "lumi-qemu",
+            "sdkconfig_append": [
+                "CONFIG_ETH_USE_OPENETH=y",
+                "CONFIG_ESPTOOLPY_FLASHMODE_DIO=y",
+                "CONFIG_ESP_CONSOLE_SECONDARY_NONE=y",
+                "CONFIG_FREERTOS_USE_TRACE_FACILITY=y",
+                "CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y",
+                "CONFIG_LUMI_SERVO_GPIOS=\"38,39\"",
+                "CONFIG_OTA_URL=\"http://10.0.2.2:9443/xiaozhi/ota/\"",
+                "CONFIG_WAKE_WORD_DISABLED=y"
+            ]
+        },
+        {
+            "name": "lumi-qemu-kws",
+            "sdkconfig_append": [
+                "CONFIG_ETH_USE_OPENETH=y",
+                "CONFIG_ESPTOOLPY_FLASHMODE_DIO=y",
+                "CONFIG_ESP_CONSOLE_SECONDARY_NONE=y",
+                "CONFIG_FREERTOS_USE_TRACE_FACILITY=y",
+                "CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y",
+                "CONFIG_LUMI_SERVO_GPIOS=\"38,39\"",
+                "CONFIG_OTA_URL=\"http://10.0.2.2:9443/xiaozhi/ota/\"",
+                "CONFIG_USE_CUSTOM_WAKE_WORD=y",
+                "CONFIG_CUSTOM_WAKE_WORD=\"hey lumi\"",
+                "CONFIG_CUSTOM_WAKE_WORD_DISPLAY=\"Hey Lumi\"",
+                "CONFIG_CUSTOM_WAKE_WORD_THRESHOLD=20",
+                "CONFIG_SR_MN_EN_MULTINET7_QUANT=y",
+                "CONFIG_SR_MN_CN_NONE=y"
+            ]
+        }
+    ]
+}

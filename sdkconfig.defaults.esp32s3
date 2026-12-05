@@ -39,3 +39,8 @@ CONFIG_LV_USE_SNAPSHOT=y
 CONFIG_LV_USE_BUILTIN_MALLOC=y
 # CONFIG_LV_USE_CLIB_MALLOC is not set
 CONFIG_LV_MEM_SIZE_KILOBYTES=1024
+
+# Lumi: 1 ms ticks. At 100 Hz the LVGL task (esp_lvgl_port: wait >= 1 tick, then vTaskDelay(1)) wakes at most every
+# 20 ms, so the 33 ms eye and refresh timers came round every 40 or 50 ms: the eyes were stuck at 25 or 20 fps
+# (measured in the emulator, 11-21). Also makes pdMS_TO_TICKS(2..9) delays real instead of 0.
+CONFIG_FREERTOS_HZ=1000

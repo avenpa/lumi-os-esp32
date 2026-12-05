@@ -123,6 +123,9 @@ public:
     std::unique_ptr<AudioStreamPacket> PopWakeWordPacket();
     const std::string& GetLastWakeWord() const;
     std::vector<std::string> GetWakeWords() const;
+    std::string WakeModel() const { return audio_engine_initialized_ ? audio_engine_->WakeModel() : ""; }  // Lumi: see AudioEngine
+    bool ReloadWakeWords() { return audio_engine_initialized_ && audio_engine_->ReloadWakeWords(); }
+    bool WakeReady() const { return audio_engine_initialized_; }
     bool IsVoiceDetected() const { return voice_detected_; }
     bool IsIdle();
     bool IsPlaybackIdle();

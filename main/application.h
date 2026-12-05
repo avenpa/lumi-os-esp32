@@ -92,6 +92,14 @@ public:
 
     void AbortSpeaking(AbortReason reason);
 
+    /** Lumi: check the OTA server now and install a newer firmware (the web page's "update"). Idle only. */
+    void CheckUpdateNow();
+    // The server's "ring_done" (an alarm, medicine or timer ring was answered elsewhere).
+    // Main task. See lumi/link.cc (the ctl line) and OnIncomingJson (the conversation): both can bring them.
+    void RingDone(const std::string& id);
+    // Lumi: what it answers to changed (its name, its language) while the start hint is still up: the hint says the new one. Main task.
+    void RefreshStartupWakeWordHint();
+
     /**
      * Toggle chat state (event-based, thread-safe)
      * Sends MAIN_EVENT_TOGGLE_CHAT to be handled in Run()
@@ -159,6 +167,13 @@ private:
     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
     int clock_ticks_ = 0;
     TaskHandle_t activation_task_handle_ = nullptr;
+    volatile bool update_check_running_ = false;
+    bool voice_open_failed_ = false;  // Lumi: a voice-opened conversation could not reach the server (the error that follows is shown as a worried look only)
+    esp_timer_handle_t voice_worried_timer_ = nullptr;
+    std::string ring_id_;            // the key of the ring whose alert is (or was just) on this device ("id" of the server's alert), to match "ring_done"
+    int64_t ring_at_us_ = 0;
+  //  // ends do not disturb at its time
+    void ShowVoiceConnectFailed();
 
 
     // Event handlers
@@ -176,6 +191,7 @@ private:
     void StartListeningAudio();
     void ConfigureWakeWordForListening();
     void ShowStartupWakeWordHint();
+    std::string StartupWakeWordHintText();  // "Say “Hey Lumi” to wake me." from what it answers to now ("" when it answers to nothing)
     void HideStartupWakeWordHint();
     void StartNotification(std::string audio_url, std::vector<NotifySubtitle> subtitles);
     void StopNotification();
@@ -187,6 +203,7 @@ private:
     // Helper methods
     void CheckAssetsVersion();
     void CheckNewVersion();
+    void RetryVersionCheckInBackground();
     void InitializeProtocol();
     void ShowActivationCode(const std::string& code, const std::string& message);
     void SetListeningMode(ListeningMode mode);

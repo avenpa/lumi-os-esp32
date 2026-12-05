@@ -1,4 +1,8 @@
 #include "application.h"
+#include <esp_app_desc.h>
+#include "lumi/body.h"
+#include "lumi/link.h"
+#include "lumi/improv.h"
 #include "assets.h"
 #include "assets/lang_config.h"
 #include "audio_codec.h"
@@ -14,10 +18,12 @@
 
 #include <driver/gpio.h>
 #include <esp_log.h>
+#include <esp_ota_ops.h>
 #include <arpa/inet.h>
 #include <cJSON.h>
 #include <algorithm>
 #include <cstring>
+#include <sys/time.h>
 #include <limits>
 
 #define TAG "Application"
@@ -71,7 +77,12 @@ void Application::Initialize() {
     auto display = board.GetDisplay();
     display->SetupUI();
     // Print board name/version info
+#if CONFIG_LUMI_EYES
+    // Lumi: its own name and version while it starts; the build's board name ("bread-compact-wifi-lcd/0.0.2") meant nothing to its owner (12-01)
+    display->SetChatMessage("system", (std::string("Lumi OS ") + esp_app_get_description()->version).c_str());
+#else
     display->SetChatMessage("system", SystemInfo::GetUserAgent().c_str());
+#endif
 
     // Setup the audio service
     auto codec = board.GetAudioCodec();
@@ -117,6 +128,10 @@ void Application::Initialize() {
 
     // Add MCP common tools (only once during initialization)
     auto& mcp_server = McpServer::GetInstance();
+    lumi::Body::Get().Detect();  // screen, sound, chips on I2C, servos: sent with the OTA query and self.body.*
+    lumi::Body::Get().AddTools(mcp_server);
+    lumi::Link::AddTools(mcp_server);  // the owner's phone: face and gaze
+    lumi::Improv::Get().Start();       // Wi-Fi from a browser over USB (Improv Serial)
     mcp_server.AddCommonTools();
     mcp_server.AddUserOnlyTools();
     // Registration is complete here, so this is the only place the whole inventory exists.
@@ -212,8 +227,17 @@ void Application::Run() {
                 StopNotification();
             }
             SetDeviceState(kDeviceStateIdle);
-            Alert(Lang::Strings::ERROR, last_error_message_.c_str(), "cancel",
-                  Lang::Sounds::OGG_EXCLAMATION);
+            if (voice_open_failed_) {
+                // A conversation the voice trigger opened (nobody pressed anything) that could not reach the server:
+                // no chime and no address on the screen at the moment someone just spoke, only a worried look for 2 s.
+                // (A button press, a wake word or the server dropping a running conversation are shown as before.)
+                voice_open_failed_ = false;
+                last_error_message_.clear();
+                ShowVoiceConnectFailed();
+            } else {
+                Alert(Lang::Strings::ERROR, last_error_message_.c_str(), "cancel",
+                      Lang::Sounds::OGG_EXCLAMATION);
+            }
         }
 
         if (bits & MAIN_EVENT_NETWORK_CONNECTED) {
@@ -383,6 +407,7 @@ void Application::HandleActivationDoneEvent() {
 
     // Release OTA object after activation is complete
     ota_.reset();
+    lumi::Link::Get().Start();  // the line to the owner's phone (when the server offers one)
     auto& board = Board::GetInstance();
     board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
 
@@ -448,10 +473,19 @@ void Application::CheckAssetsVersion() {
             assets.Download(download_url, [this, display](int progress, size_t speed) -> void {
                 char buffer[32];
                 snprintf(buffer, sizeof(buffer), "%d%% %uKB/s", progress, speed / 1024);
+#if CONFIG_LUMI_EYES
+                // Lumi: a bar on the face; the words under the eyes keep saying what is happening
+                (void)display;
+                Schedule([progress]() { lumi::ShowProgress(progress); });
+#else
                 Schedule([display, message = std::string(buffer)]() {
                     display->SetChatMessage("system", message.c_str());
                 });
+#endif
             });
+#if CONFIG_LUMI_EYES
+        Schedule([]() { lumi::ShowProgress(-1); });
+#endif
 
         board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
         vTaskDelay(pdMS_TO_TICKS(1000));
@@ -491,6 +525,24 @@ void Application::CheckNewVersion() {
         auto check = ota_->CheckVersion();
         if (!check) {
             retry_count++;
+            // The server did not answer, but this device has been here before: it has its websocket url and token.
+            // Starting without the answer beats waiting out the whole retry (about 85 minutes) with an error on the
+            // screen: the first miss is retried quietly in case it was a blip, the second one goes on, and the
+            // check is repeated in the background (it fetches the same things and installs an update when idle).
+            if (ota_->UseSavedWebsocketConfig()) {
+                if (retry_count >= 2) {
+                    ESP_LOGW(TAG, "Check new version failed %d times, going on with the saved server settings",
+                             retry_count);
+                    if (!lumi::Link::Get().HoldValid()) ota_->MarkCurrentVersionValid();
+                    RetryVersionCheckInBackground();
+                    return;
+                }
+                ESP_LOGW(TAG, "Check new version failed (%s), one more try", check.error().ToString().c_str());
+                for (int i = 0; i < retry_delay; i++) {
+                    vTaskDelay(pdMS_TO_TICKS(1000));
+                }
+                continue;
+            }
             if (retry_count >= MAX_RETRY) {
                 ESP_LOGE(TAG, "Too many retries, exit version check");
                 return;
@@ -536,8 +588,37 @@ void Application::CheckNewVersion() {
             // If upgrade failed, continue to normal operation
         }
 
-        // No new version, mark the current version as valid
-        ota_->MarkCurrentVersionValid();
+#if CONFIG_LUMI_LINK
+        // Newer models for this build (the server compared the assets it has, 11-27): CheckAssetsVersion fetches them on the next boot. Tried
+        // twice per address at most, so a download that keeps failing (or an index that names other bytes) can't restart it at every boot.
+        if (!ota_->GetAssetsUrl().empty()) {
+            const std::string url = ota_->GetAssetsUrl();
+            int tries = 0;
+            {  // written (committed when it goes out of scope) before the restart
+                Settings s("assets", true);
+                tries = s.GetString("offered") == url ? s.GetInt("offered_n", 0) : 0;
+                if (tries < 2) {
+                    s.SetString("offered", url);
+                    s.SetInt("offered_n", tries + 1);
+                    s.SetString("download_url", url);
+                }
+            }
+            if (tries < 2) {
+                ESP_LOGI(TAG, "newer assets for this build: restarting to fetch them (%d)", tries + 1);
+                ota_->MarkCurrentVersionValid();  // it reached the server and got an answer: a restart now must not roll it back
+                Reboot();
+                return;
+            }
+            ESP_LOGW(TAG, "newer assets offered again after two tries: left as they are");
+        }
+#endif
+        // No new version: this firmware is good once it has reached the server's ctl line (Lumi); with no such line,
+        // or for stock-style servers, once it got this far (as xiaozhi does)
+        if (!lumi::Link::Get().HoldValid()) ota_->MarkCurrentVersionValid();
+        // The page a browser on USB should go to next: "add me" while not added, else this device's own page
+        // (a stock server's activation has no page: then nothing, rather than a /d/ page that server does not have)
+        if (!ota_->HasActivationCode() && !ota_->HasActivationChallenge()) lumi::Improv::Get().SetOta("", ota_->GetCheckVersionUrl());
+        else if (!ota_->GetActivationUrl().empty()) lumi::Improv::Get().SetOta(ota_->GetActivationUrl(), ota_->GetCheckVersionUrl());
         if (!ota_->HasActivationCode() && !ota_->HasActivationChallenge()) {
             // Exit the loop if done checking new version
             break;
@@ -554,6 +635,7 @@ void Application::CheckNewVersion() {
             ESP_LOGI(TAG, "Activating... %d/%d", i + 1, 10);
             esp_err_t err = ota_->Activate();
             if (err == ESP_OK) {
+                lumi::Improv::Get().SetOta("", ota_->GetCheckVersionUrl());  // added meanwhile
                 break;
             } else if (err == ESP_ERR_TIMEOUT) {
                 vTaskDelay(pdMS_TO_TICKS(3000));
@@ -567,6 +649,45 @@ void Application::CheckNewVersion() {
     }
 }
 
+// After starting on the saved settings (see CheckNewVersion): ask the server again now and then, 2, 4, 8 ... minutes
+// apart (30 at most, 8 times). The answer refreshes the saved url/token; a newer firmware is installed only while idle.
+void Application::RetryVersionCheckInBackground() {
+    if (update_check_running_) return;
+    update_check_running_ = true;
+    if (xTaskCreate(
+        [](void* arg) {
+            auto* app = static_cast<Application*>(arg);
+            int wait_s = 120;
+            for (int attempt = 0; attempt < 8; ++attempt) {
+                vTaskDelay(pdMS_TO_TICKS(wait_s * 1000));
+                wait_s = std::min(wait_s * 2, 1800);
+                if (app->GetDeviceState() != kDeviceStateIdle) {
+                    --attempt;  // busy talking: does not count, look again next time
+                    continue;
+                }
+                Ota ota;
+                auto check = ota.CheckVersion();
+                if (!check) {
+                    ESP_LOGW(TAG, "background version check %d/8: no answer", attempt + 1);
+                    continue;
+                }
+                ESP_LOGI(TAG, "background version check: the server answered");
+                if (ota.HasNewVersion() && app->GetDeviceState() == kDeviceStateIdle) {
+                    if (!app->UpgradeFirmware(ota.GetFirmwareUrl(), ota.GetFirmwareVersion()) &&
+                        app->GetDeviceState() == kDeviceStateUpgrading) {
+                        app->SetDeviceState(kDeviceStateIdle);
+                    }
+                }
+                break;
+            }
+            app->update_check_running_ = false;
+            vTaskDelete(NULL);
+        },
+        "ota_bg", 4096 * 2, this, 1, nullptr) != pdPASS) {
+        update_check_running_ = false;
+    }
+}
+
 void Application::InitializeProtocol() {
     auto& board = Board::GetInstance();
     auto display = board.GetDisplay();
@@ -576,7 +697,9 @@ void Application::InitializeProtocol() {
 
     if (ota_->HasMqttConfig()) {
         protocol_ = std::make_unique<MqttProtocol>();
-    } else if (ota_->HasWebsocketConfig()) {
+    } else if (ota_->HasWebsocketConfig() || ota_->UseSavedWebsocketConfig()) {
+        // (the second: the answer had no connection section, e.g. a server that no longer re-sends the key to an
+        // unauthenticated check, but this device already holds its url and key from before)
         protocol_ = std::make_unique<WebsocketProtocol>();
     } else {
         ESP_LOGW(TAG, "No protocol specified in the OTA config, using MQTT");
@@ -700,6 +823,7 @@ void Application::InitializeProtocol() {
                     glyphs.clear();
                 }
                 ESP_LOGI(TAG, ">> %s", text->valuestring);
+                Schedule([this]() { ring_id_.clear(); });  // words after a ring answer it here: a later "ring_done" is the echo of this answer, not another device's
                 Schedule([display, message = std::string(text->valuestring),
                           glyphs = std::move(glyphs), bpp]() {
                     display->AddTextGlyphs(glyphs, bpp);
@@ -733,6 +857,10 @@ void Application::InitializeProtocol() {
             auto status = cJSON_GetObjectItem(root, "status");
             auto message = cJSON_GetObjectItem(root, "message");
             auto emotion = cJSON_GetObjectItem(root, "emotion");
+            auto ring_id = cJSON_GetObjectItem(root, "id");  // a ring's key (alarm, medicine, timer): a "ring_done" with it ends this alert
+            if (cJSON_IsString(ring_id) && ring_id->valuestring[0] != '\0') {
+                Schedule([this, id = std::string(ring_id->valuestring)]() { ring_id_ = id; ring_at_us_ = esp_timer_get_time(); });
+            }
             if (cJSON_IsString(status) && cJSON_IsString(message) && cJSON_IsString(emotion)) {
                 Alert(status->valuestring, message->valuestring, emotion->valuestring,
                       Lang::Sounds::OGG_VIBRATION);
@@ -755,6 +883,9 @@ void Application::InitializeProtocol() {
                 ESP_LOGW(TAG, "Invalid custom message format: missing payload");
             }
 #endif
+        } else if (strcmp(type->valuestring, "ring_done") == 0) {
+            auto id = cJSON_GetObjectItem(root, "id");
+            if (cJSON_IsString(id)) Schedule([this, id = std::string(id->valuestring)]() { RingDone(id); });
         } else {
             ESP_LOGW(TAG, "Unknown message type: %s", type->valuestring);
         }
@@ -775,6 +906,17 @@ void Application::ShowActivationCode(const std::string& code, const std::string&
          digit_sound{'6', Lang::Sounds::OGG_6}, digit_sound{'7', Lang::Sounds::OGG_7},
          digit_sound{'8', Lang::Sounds::OGG_8}, digit_sound{'9', Lang::Sounds::OGG_9}}};
 
+#if CONFIG_LUMI_EYES
+    // Lumi: a QR that opens "add this device" on the owner's phone; the digits stay for typing.
+    std::string url = ota_ ? ota_->GetActivationUrl() : "";
+    std::string spaced = code.size() == 6 ? code.substr(0, 3) + " " + code.substr(3) : code;
+    if (!url.empty() && lumi::ShowQr(url.c_str(), lumi::Tr("스캔해서 내 Lumi에 추가해요", "Scan to add me to your Lumi"),
+                                     spaced.c_str(), lumi::Tr("추가하기", "Add me"))) {
+        Board::GetInstance().GetDisplay()->SetStatus(Lang::Strings::ACTIVATION);
+        audio_service_.PlaySound(Lang::Sounds::OGG_ACTIVATION); // "scan the QR": the digits aren't read out (they stay on the screen for typing)
+        return;
+    }
+#endif
     // This sentence uses 9KB of SRAM, so we need to wait for it to finish
     Alert(Lang::Strings::ACTIVATION, message.c_str(), "link", Lang::Sounds::OGG_ACTIVATION);
 
@@ -1009,6 +1151,14 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
             // state (not every failure path reports a network error), and
             // wake word detection is re-enabled by the idle state handler.
             SetDeviceState(kDeviceStateIdle);
+#if CONFIG_LUMI_LISTEN
+            if (wake_word == lumi::kVoiceWake) {
+                // The error (if the protocol raised one) is handled before this runs again; the flag is dropped
+                // right after it, so that it cannot hide an unrelated error later.
+                voice_open_failed_ = true;
+                Schedule([this]() { voice_open_failed_ = false; });
+            }
+#endif
             return;
         }
     }
@@ -1030,6 +1180,44 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
 #endif
 }
 
+// A ring (alarm, medicine, timer) was answered on another device or the phone. If it is the one this device is showing/saying
+// (the server's alert carried its key, and nothing was said here since), the chime and the speech stop and the line goes away.
+// Anything else (no key known, another key, an older alert) is not ours to touch.
+void Application::RingDone(const std::string& id) {
+    if (id.empty() || id != ring_id_) return;
+    ring_id_.clear();
+    if (esp_timer_get_time() - ring_at_us_ > 120LL * 1000000) return;
+    ESP_LOGI(TAG, "ring answered elsewhere: stopping it here");
+    audio_service_.ResetDecoder();  // what is queued to play, chime or words (the server stops sending its own)
+    DismissAlert();
+}
+
+void Application::ShowVoiceConnectFailed() {
+    auto display = Board::GetInstance().GetDisplay();
+    Schedule([this, display]() {  // after this round's idle handler, which would set the neutral face
+        if (GetDeviceState() != kDeviceStateIdle || !last_error_message_.empty()) return;
+        display->SetEmotion("worried");
+        if (voice_worried_timer_ == nullptr) {
+            esp_timer_create_args_t args = {
+                .callback = [](void* arg) {
+                    auto* app = static_cast<Application*>(arg);
+                    app->Schedule([app]() {
+                        if (app->GetDeviceState() == kDeviceStateIdle && app->last_error_message_.empty()) {
+                            Board::GetInstance().GetDisplay()->SetEmotion("neutral");
+                        }
+                    });
+                },
+                .arg = this,
+                .dispatch_method = ESP_TIMER_TASK,
+                .name = "voice_worried",
+                .skip_unhandled_events = true};
+            esp_timer_create(&args, &voice_worried_timer_);
+        }
+        esp_timer_stop(voice_worried_timer_);
+        esp_timer_start_once(voice_worried_timer_, 2000000);
+    });
+}
+
 void Application::HandleStateChangedEvent() {
     DeviceState new_state = state_machine_.GetState();
     clock_ticks_ = 0;
@@ -1041,6 +1229,8 @@ void Application::HandleStateChangedEvent() {
     auto display = board.GetDisplay();
     auto led = board.GetLed();
     led->OnStateChanged();
+    display->OnDeviceState((int)new_state);  // Lumi eyes: listen, think, talk, sleep
+    lumi::Link::Get().OnState((int)new_state);
 
     switch (new_state) {
         case kDeviceStateUnknown:
@@ -1056,6 +1246,7 @@ void Application::HandleStateChangedEvent() {
             }
             audio_service_.EnableVoiceProcessing(false);
             audio_service_.EnableWakeWordDetection(true);
+            lumi::Link::Get().WakeIdle();  // the audio engine is up now: the server hears what it answers to
             break;
         case kDeviceStateConnecting:
             display->SetStatus(Lang::Strings::CONNECTING);
@@ -1122,28 +1313,10 @@ void Application::ShowStartupWakeWordHint() {
         return;
     }
 
-    const auto wake_words = audio_service_.GetWakeWords();
-    std::string words;
-    for (auto it = wake_words.begin(); it != wake_words.end(); ++it) {
-        if (it->empty() || std::find(wake_words.begin(), it, *it) != it) {
-            continue;
-        }
-        if (!words.empty()) {
-            words += " / ";
-        }
-        words += *it;
-    }
-    if (words.empty()) {
-        ESP_LOGW(TAG, "Startup wake word hint skipped: no available wake words");
+    std::string message = StartupWakeWordHintText();
+    if (message.empty()) {
         return;
     }
-    std::string message = Lang::Strings::WAKE_WORD_HINT;
-    const auto placeholder = message.find("%s");
-    if (placeholder == std::string::npos) {
-        ESP_LOGE(TAG, "Startup wake word hint skipped: invalid message template");
-        return;
-    }
-    message.replace(placeholder, 2, words);
     if (startup_wake_word_hint_timer_ == nullptr) {
         esp_timer_create_args_t timer_args = {
             .callback =
@@ -1159,9 +1332,64 @@ void Application::ShowStartupWakeWordHint() {
         ESP_ERROR_CHECK(esp_timer_create(&timer_args, &startup_wake_word_hint_timer_));
     }
     ESP_LOGI(TAG, "Startup wake word hint: %s", message.c_str());
+#if CONFIG_LUMI_EYES
+    // Lumi's eyes show "system" words only (its replies are eyes only), so the hint is one: it was never seen before 0.0.2 (12-01). Ten
+    // seconds: the one place a new owner learns what it answers to.
+    Board::GetInstance().GetDisplay()->SetChatMessage("system", message.c_str());
+    startup_wake_word_hint_message_ = std::move(message);
+    ESP_ERROR_CHECK(esp_timer_start_once(startup_wake_word_hint_timer_, 10000 * 1000));
+#else
     Board::GetInstance().GetDisplay()->SetChatMessage("assistant", message.c_str());
     startup_wake_word_hint_message_ = std::move(message);
     ESP_ERROR_CHECK(esp_timer_start_once(startup_wake_word_hint_timer_, 5000 * 1000));
+#endif
+}
+
+std::string Application::StartupWakeWordHintText() {
+    const auto wake_words = audio_service_.GetWakeWords();
+    std::string words;
+    for (auto it = wake_words.begin(); it != wake_words.end(); ++it) {
+        if (it->empty() || std::find(wake_words.begin(), it, *it) != it) {
+            continue;
+        }
+        if (!words.empty()) {
+            words += " / ";
+        }
+        words += *it;
+    }
+    if (words.empty()) {
+        ESP_LOGW(TAG, "Startup wake word hint skipped: no available wake words");
+        return "";
+    }
+    std::string message = Lang::Strings::WAKE_WORD_HINT;
+    const auto placeholder = message.find("%s");
+    if (placeholder == std::string::npos) {
+        ESP_LOGE(TAG, "Startup wake word hint skipped: invalid message template");
+        return "";
+    }
+    message.replace(placeholder, 2, words);
+    return message;
+}
+
+void Application::RefreshStartupWakeWordHint() {
+    // A new board shows Lumi's own words first and its owner's name for it comes a second later on its line (12-01, emulator: the
+    // screen said "Hey Lumi" for ten seconds while it already answered to "Hey QEMU Lumi"); the same when its language is switched.
+    if (startup_wake_word_hint_message_.empty()) {
+        return;
+    }
+    std::string message = StartupWakeWordHintText();
+    if (message.empty() || message == startup_wake_word_hint_message_) {
+        return;
+    }
+#if CONFIG_LUMI_EYES
+    lumi::Resay(startup_wake_word_hint_message_.c_str(), message.c_str());  // only while the hint is what it shows
+#else
+    auto display = Board::GetInstance().GetDisplay();
+    display->RemoveChatMessage("assistant", startup_wake_word_hint_message_.c_str());
+    display->SetChatMessage("assistant", message.c_str());
+#endif
+    ESP_LOGI(TAG, "Startup wake word hint now: %s", message.c_str());
+    startup_wake_word_hint_message_ = std::move(message);  // its timer keeps running: gone at the same time as before
 }
 
 void Application::HideStartupWakeWordHint() {
@@ -1333,7 +1561,13 @@ bool Application::UpgradeFirmware(const std::string& url, const std::string& ver
           Lang::Sounds::OGG_UPGRADE);
     vTaskDelay(pdMS_TO_TICKS(3000));
 
-    SetDeviceState(kDeviceStateUpgrading);
+    if (!SetDeviceState(kDeviceStateUpgrading) && strcmp(pcTaskGetName(nullptr), "lumi_update") == 0) {
+        // Lumi: the page's "update now" (task lumi_update) runs this while idle, and a conversation can start during
+        // the 3 s above. The state machine refuses Upgrading then; going on would stop the audio and restart
+        // mid-conversation. (The stock paths keep going as before: self.upgrade_firmware closes the conversation first.)
+        ESP_LOGW(TAG, "not upgrading now: a conversation started");
+        return false;
+    }
 
     std::string message = std::string(Lang::Strings::NEW_VERSION) + version_info;
     display->SetChatMessage("system", message.c_str());
@@ -1345,9 +1579,15 @@ bool Application::UpgradeFirmware(const std::string& url, const std::string& ver
     bool upgrade_success = Ota::Upgrade(upgrade_url, [this, display](int progress, size_t speed) {
         char buffer[32];
         snprintf(buffer, sizeof(buffer), "%d%% %uKB/s", progress, speed / 1024);
+#if CONFIG_LUMI_EYES
+        // Lumi: a bar on the face; the words under the eyes keep saying what is happening
+        (void)display;
+        Schedule([progress]() { lumi::ShowProgress(progress); });
+#else
         Schedule([display, message = std::string(buffer)]() {
             display->SetChatMessage("system", message.c_str());
         });
+#endif
     });
 
     if (!upgrade_success) {
@@ -1356,6 +1596,9 @@ bool Application::UpgradeFirmware(const std::string& url, const std::string& ver
                  "Firmware upgrade failed, restarting audio service and continuing operation...");
         audio_service_.Start();                              // Restart audio service
         board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);  // Restore power save level
+#if CONFIG_LUMI_EYES
+        Schedule([]() { lumi::ShowProgress(-1); });
+#endif
         Alert(Lang::Strings::ERROR, Lang::Strings::UPGRADE_FAILED, "cancel",
               Lang::Sounds::OGG_EXCLAMATION);
         vTaskDelay(pdMS_TO_TICKS(3000));
@@ -1367,6 +1610,36 @@ bool Application::UpgradeFirmware(const std::string& url, const std::string& ver
         vTaskDelay(pdMS_TO_TICKS(1000));  // Brief pause to show message
         Reboot();
         return true;
+    }
+}
+
+// The web page's "update now": ask the server again and install a newer firmware, with the same bar as at boot.
+// Only while idle: never over a conversation, the setup screens or an update already running.
+void Application::CheckUpdateNow() {
+    if (GetDeviceState() != kDeviceStateIdle || update_check_running_) return;
+    const esp_partition_t* running = esp_ota_get_running_partition();
+    if (!running || running->subtype == ESP_PARTITION_SUBTYPE_APP_FACTORY || !esp_ota_get_next_update_partition(nullptr)) return;  // no second slot (4 MB table)
+    update_check_running_ = true;
+    if (xTaskCreate(
+        [](void* arg) {
+            auto* app = static_cast<Application*>(arg);
+            Ota ota;
+            auto check = ota.CheckVersion();
+            if (check && ota.HasNewVersion() && app->GetDeviceState() == kDeviceStateIdle) {
+                // failed: the alert said so, back to normal. Only from Upgrading: when a conversation started meanwhile
+                // the upgrade never began, and setting Idle here would have ended that conversation.
+                if (!app->UpgradeFirmware(ota.GetFirmwareUrl(), ota.GetFirmwareVersion()) &&
+                    app->GetDeviceState() == kDeviceStateUpgrading) {
+                    app->SetDeviceState(kDeviceStateIdle);
+                }
+            } else {
+                ESP_LOGI(TAG, "update check: %s", check ? "up to date" : "no answer");
+            }
+            app->update_check_running_ = false;
+            vTaskDelete(NULL);
+        },
+        "lumi_update", 4096 * 2, this, 2, nullptr) != pdPASS) {
+        update_check_running_ = false;  // no memory for the task: a later "update now" may try again
     }
 }
 
