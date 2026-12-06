@@ -1,6 +1,7 @@
 #include "wifi_configuration_ap.h"
 #include "ota_url.h"
 #include <cstdio>
+#include <cstring>
 #include <cmath>
 #include <memory>
 #include <freertos/FreeRTOS.h>
@@ -10,6 +11,7 @@
 #include <esp_wifi.h>
 #include <esp_log.h>
 #include <esp_mac.h>
+#include <esp_random.h>
 #include <esp_netif.h>
 #include <lwip/ip_addr.h>
 #include <nvs.h>
@@ -125,6 +127,11 @@ void WifiConfigurationAp::Start()
     ESP_ERROR_CHECK(esp_timer_create(&timer_args, &scan_timer_));
 }
 
+std::string WifiConfigurationAp::GetPassword()
+{
+    return password_;
+}
+
 std::string WifiConfigurationAp::GetSsid()
 {
     // Get MAC and use it to generate a unique SSID
@@ -174,7 +181,21 @@ void WifiConfigurationAp::StartAccessPoint()
     strcpy((char *)wifi_config.ap.ssid, ssid.c_str());
     wifi_config.ap.ssid_len = ssid.length();
     wifi_config.ap.max_connection = 4;
-    wifi_config.ap.authmode = WIFI_AUTH_OPEN;
+    // The page that sets the OTA URL and the Wi-Fi password has no login of its own, so the hotspot itself is the lock:
+    // WPA2-PSK, a new random 8-digit password every time setup mode starts, shown on the device and never stored.
+    {
+        std::string pw;
+        while (pw.size() < 8) {
+            uint32_t r = esp_random();
+            if (r >= 4000000000u) continue;  // 4e9 is a multiple of 10: no modulo bias
+            pw.push_back('0' + (r % 10));
+        }
+        password_ = pw;
+    }
+    strlcpy((char *)wifi_config.ap.password, password_.c_str(), sizeof(wifi_config.ap.password));
+    wifi_config.ap.authmode = WIFI_AUTH_WPA2_PSK;
+    wifi_config.ap.pairwise_cipher = WIFI_CIPHER_TYPE_CCMP;
+    wifi_config.ap.pmf_cfg.required = false;
 
     // Start the WiFi Access Point
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
@@ -1060,6 +1081,7 @@ void WifiConfigurationAp::SmartConfigEventHandler(void *arg, esp_event_base_t ev
 #endif // !CONFIG_IDF_TARGET_ESP32P4
 
 void WifiConfigurationAp::Stop() {
+    password_.clear();
 #if !CONFIG_IDF_TARGET_ESP32P4
     // 停止SmartConfig服务
     if (sc_event_instance_) {

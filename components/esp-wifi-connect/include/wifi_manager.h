@@ -96,6 +96,7 @@ public:
     
     bool IsConfigMode() const;
     std::string GetApSsid() const;
+    std::string GetApPassword() const;  // the setup hotspot's random WPA2 password (empty outside setup mode)
     std::string GetApWebUrl() const;
 
     // ==================== Power ====================

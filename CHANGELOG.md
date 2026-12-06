@@ -2,6 +2,12 @@
 
 Versions are this fork's own (`PROJECT_VER`), not upstream xiaozhi's. All are based on upstream commit `831ffd1`.
 
+## 0.0.6 (2026-12-06)
+
+- Security: updates from an `avenpa.com` OTA server must now be signed (ECDSA P-256 over SHA-256 of the image, `firmware.sig`) and served over https; the board checks the signature before it switches to the new image. A server you set yourself is unchanged: unsigned still works there. See `docs/ota.md`, `scripts/sign_ota.py`.
+- Security: the Wi-Fi setup hotspot is now WPA2 with a random 8-digit password per setup session, shown on the setup card (the QR joins in one tap) or spoken digit by digit when there is no screen.
+- Not run on a real board; not run in the emulator.
+
 ## 0.0.5 (2026-12-05)
 
 - First public source release. Code comments rewritten for outside readers; no change in behaviour from 0.0.4.

@@ -582,7 +582,7 @@ void Application::CheckNewVersion() {
         retry_delay = 10;  // Reset retry delay
 
         if (ota_->HasNewVersion()) {
-            if (UpgradeFirmware(ota_->GetFirmwareUrl(), ota_->GetFirmwareVersion())) {
+            if (UpgradeFirmware(ota_->GetFirmwareUrl(), ota_->GetFirmwareVersion(), ota_->GetFirmwareSig())) {
                 return;  // This line will never be reached after reboot
             }
             // If upgrade failed, continue to normal operation
@@ -673,7 +673,7 @@ void Application::RetryVersionCheckInBackground() {
                 }
                 ESP_LOGI(TAG, "background version check: the server answered");
                 if (ota.HasNewVersion() && app->GetDeviceState() == kDeviceStateIdle) {
-                    if (!app->UpgradeFirmware(ota.GetFirmwareUrl(), ota.GetFirmwareVersion()) &&
+                    if (!app->UpgradeFirmware(ota.GetFirmwareUrl(), ota.GetFirmwareVersion(), ota.GetFirmwareSig()) &&
                         app->GetDeviceState() == kDeviceStateUpgrading) {
                         app->SetDeviceState(kDeviceStateIdle);
                     }
@@ -895,17 +895,6 @@ void Application::InitializeProtocol() {
 }
 
 void Application::ShowActivationCode(const std::string& code, const std::string& message) {
-    struct digit_sound {
-        char digit;
-        const std::string_view& sound;
-    };
-    static const std::array<digit_sound, 10> digit_sounds{
-        {digit_sound{'0', Lang::Sounds::OGG_0}, digit_sound{'1', Lang::Sounds::OGG_1},
-         digit_sound{'2', Lang::Sounds::OGG_2}, digit_sound{'3', Lang::Sounds::OGG_3},
-         digit_sound{'4', Lang::Sounds::OGG_4}, digit_sound{'5', Lang::Sounds::OGG_5},
-         digit_sound{'6', Lang::Sounds::OGG_6}, digit_sound{'7', Lang::Sounds::OGG_7},
-         digit_sound{'8', Lang::Sounds::OGG_8}, digit_sound{'9', Lang::Sounds::OGG_9}}};
-
 #if CONFIG_LUMI_EYES
     // Lumi: a QR that opens "add this device" on the phone; the digits stay on screen for typing.
     std::string url = ota_ ? ota_->GetActivationUrl() : "";
@@ -920,7 +909,21 @@ void Application::ShowActivationCode(const std::string& code, const std::string&
     // This sentence uses 9KB of SRAM, so we need to wait for it to finish
     Alert(Lang::Strings::ACTIVATION, message.c_str(), "link", Lang::Sounds::OGG_ACTIVATION);
 
-    for (const auto& digit : code) {
+    PlayDigits(code);
+}
+
+void Application::PlayDigits(const std::string& digits) {
+    struct digit_sound {
+        char digit;
+        const std::string_view& sound;
+    };
+    static const std::array<digit_sound, 10> digit_sounds{
+        {digit_sound{'0', Lang::Sounds::OGG_0}, digit_sound{'1', Lang::Sounds::OGG_1},
+         digit_sound{'2', Lang::Sounds::OGG_2}, digit_sound{'3', Lang::Sounds::OGG_3},
+         digit_sound{'4', Lang::Sounds::OGG_4}, digit_sound{'5', Lang::Sounds::OGG_5},
+         digit_sound{'6', Lang::Sounds::OGG_6}, digit_sound{'7', Lang::Sounds::OGG_7},
+         digit_sound{'8', Lang::Sounds::OGG_8}, digit_sound{'9', Lang::Sounds::OGG_9}}};
+    for (const auto& digit : digits) {
         auto it = std::find_if(digit_sounds.begin(), digit_sounds.end(),
                                [digit](const digit_sound& ds) { return ds.digit == digit; });
         if (it != digit_sounds.end()) {
@@ -1539,7 +1542,7 @@ void Application::Reboot() {
     esp_restart();
 }
 
-bool Application::UpgradeFirmware(const std::string& url, const std::string& version) {
+bool Application::UpgradeFirmware(const std::string& url, const std::string& version, const std::string& sig) {
     auto& board = Board::GetInstance();
     auto display = board.GetDisplay();
 
@@ -1576,7 +1579,7 @@ bool Application::UpgradeFirmware(const std::string& url, const std::string& ver
     audio_service_.Stop();
     vTaskDelay(pdMS_TO_TICKS(1000));
 
-    bool upgrade_success = Ota::Upgrade(upgrade_url, [this, display](int progress, size_t speed) {
+    bool upgrade_success = Ota::Upgrade(upgrade_url, sig, [this, display](int progress, size_t speed) {
         char buffer[32];
         snprintf(buffer, sizeof(buffer), "%d%% %uKB/s", progress, speed / 1024);
 #if CONFIG_LUMI_EYES
@@ -1628,7 +1631,7 @@ void Application::CheckUpdateNow() {
             if (check && ota.HasNewVersion() && app->GetDeviceState() == kDeviceStateIdle) {
                 // Failed: the alert said so; back to normal. Only from Upgrading: if a conversation started meanwhile, the upgrade
                 // never began, and setting Idle here would end that conversation.
-                if (!app->UpgradeFirmware(ota.GetFirmwareUrl(), ota.GetFirmwareVersion()) &&
+                if (!app->UpgradeFirmware(ota.GetFirmwareUrl(), ota.GetFirmwareVersion(), ota.GetFirmwareSig()) &&
                     app->GetDeviceState() == kDeviceStateUpgrading) {
                     app->SetDeviceState(kDeviceStateIdle);
                 }

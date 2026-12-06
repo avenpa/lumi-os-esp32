@@ -15,6 +15,7 @@
 #include <esp_event.h>
 #include <esp_wifi.h>
 #include <utility>
+#include <cstring>
 
 #include <material_symbols.h>
 #include <wifi_manager.h>
@@ -235,9 +236,12 @@ static bool LumiSetupQr(bool joined) {
                             host.c_str(), lumi::Tr("한 번 더", "Once more"));
     }
     std::string ssid = wifi_manager.GetApSsid();
-    std::string qr = "WIFI:T:nopass;S:" + ssid + ";;";
-    return !ssid.empty() && lumi::ShowQr(qr.c_str(), lumi::Tr("카메라로 스캔해 주세요", "Scan with your phone camera"),
-                                         ssid.c_str(), lumi::Tr("스캔해 주세요", "Scan me"));
+    // The hotspot is WPA2 with a random password per setup session; the QR carries it so the camera joins in one tap,
+    // and the card prints it for typing.
+    std::string pw = wifi_manager.GetApPassword();
+    std::string qr = "WIFI:T:WPA;S:" + ssid + ";P:" + pw + ";;";
+    std::string line1 = std::string(lumi::Tr("비밀번호 ", "Password ")) + pw;
+    return !ssid.empty() && !pw.empty() && lumi::ShowQr(qr.c_str(), line1.c_str(), ssid.c_str(), pw.c_str());
 }
 #endif
 
@@ -288,11 +292,16 @@ void WifiBoard::StartWifiConfigMode() {
 #endif
         std::string hint = Lang::Strings::CONNECT_TO_HOTSPOT;
         hint += wifi_manager.GetApSsid();
+        hint += strncmp(Lang::CODE, "ko", 2) == 0 ? " (비밀번호 " : " (password ";
+        hint += wifi_manager.GetApPassword();
+        hint += ")";
         hint += Lang::Strings::ACCESS_VIA_BROWSER;
         hint += wifi_manager.GetApWebUrl();
 
         Application::GetInstance().Alert(Lang::Strings::WIFI_CONFIG_MODE, hint.c_str(), "gear",
                                      announce ? Lang::Sounds::OGG_WIFICONFIG : std::string_view());
+        // No screen or a screen too small for the QR: say the password with the same digit sounds as the activation code.
+        if (announce) Application::GetInstance().PlayDigits(wifi_manager.GetApPassword());
     });
 #elif CONFIG_USE_ESP_BLUFI_WIFI_PROVISIONING
     (void)announce;

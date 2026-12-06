@@ -295,6 +295,11 @@ When selecting an update, replace the response's `firmware` object with:
 }
 ```
 
+- **Signature (Lumi OS 0.0.6+).** When the OTA check URL's host is `avenpa.com` or a subdomain, the board only installs
+  an update whose `firmware.url` is `https` and whose `firmware.sig` is valid: ECDSA P-256 over the SHA-256 of the
+  whole image file exactly as served, DER, base64 (`python3 scripts/sign_ota.py --key <pem> app.bin`). The public key
+  is pinned in `main/ota_key.h`. For any other OTA host (a server you set on purpose) `sig` is optional, but is still
+  checked when present. A bad signature aborts the update before the new slot is selected.
 - Match the actual board, chip, flash and inactive OTA-partition size. Board identity is part of
   OTA compatibility; assets use a separate path/artifact.
 - Versions are dot-separated integers; suffixes such as `-beta` are unsupported. Extra components

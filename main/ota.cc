@@ -1,4 +1,5 @@
 #include "ota.h"
+#include "ota_verify.h"
 #include "assets/lang_config.h"
 #include "cjson_utils.h"
 #include "protocols/protocol.h"
@@ -106,6 +107,7 @@ NetworkResult<> Ota::CheckVersion() {
         return std::unexpected(NetworkError::InvalidArgument());
     }
 
+    const std::string url_for_rule = url;
     auto http = SetupHttp();
 
     std::string data = board.GetSystemInfoJson();
@@ -262,6 +264,12 @@ NetworkResult<> Ota::CheckVersion() {
         if (cJSON_IsString(url)) {
             firmware_url_ = url->valuestring;
         }
+        // Lumi: "sig" = base64 DER ECDSA-P256/SHA-256 signature of the whole image (ota_verify.h).
+        firmware_sig_.clear();
+        cJSON *sig = cJSON_GetObjectItem(firmware, "sig");
+        if (cJSON_IsString(sig)) {
+            firmware_sig_ = sig->valuestring;
+        }
 
         if (cJSON_IsString(version) && cJSON_IsString(url)) {
             // Check if the version is newer, for example, 0.1.0 is newer than 0.0.1
@@ -275,6 +283,15 @@ NetworkResult<> Ota::CheckVersion() {
             cJSON *force = cJSON_GetObjectItem(firmware, "force");
             if (cJSON_IsNumber(force) && force->valueint == 1) {
                 has_new_version_ = true;
+            }
+            // Lumi: from an avenpa.com server an update must be signed and fetched over https; refuse it here so the
+            // board does not even start downloading (Upgrade() checks again, for every other caller).
+            if (has_new_version_ && lumi::OtaSignatureRequired(url_for_rule)) {
+                if (firmware_sig_.empty() || !lumi::OtaUrlIsHttps(firmware_url_)) {
+                    ESP_LOGE(TAG, "Ignoring update %s: unsigned or not https, which this server must not send",
+                             firmware_version_.c_str());
+                    has_new_version_ = false;
+                }
             }
         }
     } else {
@@ -326,8 +343,23 @@ void Ota::MarkCurrentVersionValid() {
     }
 }
 
-bool Ota::Upgrade(const std::string& firmware_url, std::function<void(int progress, size_t speed)> callback) {
+bool Ota::Upgrade(const std::string& firmware_url, const std::string& sig,
+                  std::function<void(int progress, size_t speed)> callback) {
     ESP_LOGI(TAG, "Upgrading firmware from %s", firmware_url.c_str());
+    // Every path that installs firmware ends here (boot check, background check, "update now", force, the
+    // self.upgrade_firmware tool), so the signature rule lives here. See OtaSignatureRequired() for why it depends on
+    // the owner's OTA server. A signature that is present is always checked, whatever the host.
+    const bool sig_required = lumi::OtaSignatureRequired(GetCheckVersionUrl());
+    if (sig_required && (sig.empty() || !lumi::OtaUrlIsHttps(firmware_url))) {
+        ESP_LOGE(TAG, "Refusing firmware: this server's updates must be signed and fetched over https");
+        return false;
+    }
+    const bool check_sig = sig_required || !sig.empty();
+    lumi::OtaSigVerifier verifier;
+    if (check_sig && !verifier.ok()) {
+        ESP_LOGE(TAG, "Refusing firmware: could not start the signature check");
+        return false;
+    }
     esp_ota_handle_t update_handle = 0;
     auto update_partition = esp_ota_get_next_update_partition(NULL);
     if (update_partition == NULL) {
@@ -380,6 +412,7 @@ bool Ota::Upgrade(const std::string& firmware_url, std::function<void(int progre
             return false;
         }
         int n = *ret;
+        if (check_sig && n > 0) verifier.Update(buffer + buffer_offset, n);
 
         // Calculate speed and progress every second
         recent_read += n;
@@ -434,6 +467,14 @@ bool Ota::Upgrade(const std::string& firmware_url, std::function<void(int progre
     http->Close();
     heap_caps_free(buffer);
 
+    // Verify before esp_ota_end / set_boot_partition: on a bad signature the slot is abandoned and never booted.
+    if (check_sig && !verifier.Finish(sig)) {
+        ESP_LOGE(TAG, "Firmware signature does not match: not installing");
+        esp_ota_abort(update_handle);
+        return false;
+    }
+    if (check_sig) ESP_LOGI(TAG, "Firmware signature OK");
+
     esp_err_t err = esp_ota_end(update_handle);
     if (err != ESP_OK) {
         if (err == ESP_ERR_OTA_VALIDATE_FAILED) {
@@ -455,7 +496,7 @@ bool Ota::Upgrade(const std::string& firmware_url, std::function<void(int progre
 }
 
 bool Ota::StartUpgrade(std::function<void(int progress, size_t speed)> callback) {
-    return Upgrade(firmware_url_, callback);
+    return Upgrade(firmware_url_, firmware_sig_, callback);
 }
 
 

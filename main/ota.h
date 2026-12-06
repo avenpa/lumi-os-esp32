@@ -27,17 +27,20 @@ public:
     bool HasActivationCode() { return has_activation_code_; }
     bool HasServerTime() { return has_server_time_; }
     bool StartUpgrade(std::function<void(int progress, size_t speed)> callback);
-    static bool Upgrade(const std::string& firmware_url, std::function<void(int progress, size_t speed)> callback);
+    // sig: base64 DER ECDSA signature of the image (see ota_verify.h). Required when the OTA check URL is an avenpa.com host.
+    static bool Upgrade(const std::string& firmware_url, const std::string& sig,
+                        std::function<void(int progress, size_t speed)> callback);
     void MarkCurrentVersionValid();
 
     const std::string& GetFirmwareVersion() const { return firmware_version_; }
     const std::string& GetCurrentVersion() const { return current_version_; }
     const std::string& GetFirmwareUrl() const { return firmware_url_; }
+    const std::string& GetFirmwareSig() const { return firmware_sig_; }
     const std::string& GetActivationMessage() const { return activation_message_; }
     const std::string& GetActivationCode() const { return activation_code_; }
     const std::string& GetActivationUrl() const { return activation_url_; }  // Lumi: the page the QR opens
     const std::string& GetAssetsUrl() const { return assets_url_; }  // Lumi: newer models (assets partition) for this build, from the response's "assets"
-    std::string GetCheckVersionUrl();
+    static std::string GetCheckVersionUrl();
 
 private:
     std::string activation_message_;
@@ -54,6 +57,7 @@ private:
     std::string current_version_;
     std::string firmware_version_;
     std::string firmware_url_;
+    std::string firmware_sig_;
     std::string activation_challenge_;
     std::string serial_number_;
     int activation_timeout_ms_ = 30000;

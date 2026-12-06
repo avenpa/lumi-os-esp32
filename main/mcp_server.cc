@@ -171,16 +171,18 @@ void McpServer::AddUserOnlyTools() {
     AddUserOnlyTool(
         "self.upgrade_firmware",
         "Upgrade firmware from a specific URL. This will download and install the firmware, then "
-        "reboot the device.",
+        "reboot the device. Needs the image's base64 ECDSA signature in sig when the OTA server is an avenpa.com one.",
         PropertyList({Property("url", kPropertyTypeString,
-                               "The URL of the firmware binary file to download and install")}),
+                               "The URL of the firmware binary file to download and install"),
+                      Property("sig", kPropertyTypeString, std::string(""))}),
         [this](const PropertyList& properties) -> ReturnValue {
             auto url = properties["url"].value<std::string>();
+            auto sig = properties["sig"].value<std::string>();
             ESP_LOGI(TAG, "User requested firmware upgrade from URL: %s", url.c_str());
 
             auto& app = Application::GetInstance();
-            app.Schedule([url, &app]() {
-                bool success = app.UpgradeFirmware(url);
+            app.Schedule([url, sig, &app]() {
+                bool success = app.UpgradeFirmware(url, "", sig);
                 if (!success) {
                     ESP_LOGE(TAG, "Firmware upgrade failed");
                 }
