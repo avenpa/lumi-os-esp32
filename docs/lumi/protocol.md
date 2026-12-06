@@ -81,7 +81,7 @@ All messages are JSON text frames.
 **`hello`**, right after connecting:
 
 ```json
-{"type":"hello","lumi":1,"state":"idle","ver":"0.0.5","kind":"esp","lang":"en-US",
+{"type":"hello","lumi":1,"state":"idle","ver":"0.0.6","kind":"esp","lang":"en-US",
  "boot":"0123456789ab","caps":["web","update","volume","brightness","lang","wake"]}
 ```
 

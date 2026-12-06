@@ -11,10 +11,10 @@ It is a fork of [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) (MIT) at
 
 ## Status
 
-Version 0.0.5. This is a source release, as is.
+Version 0.0.6. This is a source release, as is.
 
-- Avenpa does not push over-the-air updates for this firmware. Prebuilt images are attached to [GitHub Releases](https://github.com/avenpa/lumi-os-esp32/releases) for one board; for anything else, build it yourself.
-- A real `bread-compact-wifi-lcd` board ran 0.0.1 and 0.0.2. The fixes in 0.0.3 and 0.0.4 (an idle restart, a slower screen clock) were tested only on the QEMU board (`lumi-qemu`). 0.0.5 changes comments and docs, not behaviour. See [CHANGELOG.md](CHANGELOG.md).
+- A board that checks for updates at ai.avenpa.com updates itself when it starts, to the newest build for its exact board. Since 0.0.6 it installs only updates signed with the key in `main/ota_key.h` ([docs/ota.md](docs/ota.md)). Prebuilt images are attached to [GitHub Releases](https://github.com/avenpa/lumi-os-esp32/releases) for one board; for anything else, build it yourself.
+- A real `bread-compact-wifi-lcd` board ran 0.0.1 and 0.0.2. The fixes in 0.0.3 and 0.0.4 (an idle restart, a slower screen clock) were tested only on the QEMU board (`lumi-qemu`). 0.0.5 changes comments and docs, not behaviour. 0.0.6 (signed updates, a password on the setup hotspot) has not run on a real board or in QEMU yet. See [CHANGELOG.md](CHANGELOG.md).
 - The other boards come from upstream. With the Lumi options on, only `bread-compact-wifi-lcd`, `bread-compact-wifi` (128x64 OLED) and `otto-robot` have been built. The servo code has not moved a real servo.
 
 ## Flash a prebuilt image
@@ -26,7 +26,7 @@ For a `bread-compact-wifi-lcd` (ESP32-S3 with 16 MB flash and PSRAM, a 240x320 S
 
    ```sh
    pip install esptool
-   esptool --chip esp32s3 write-flash 0x0 lumi-os-esp32-0.0.5-bread-compact-wifi-lcd.bin
+   esptool --chip esp32s3 write-flash 0x0 lumi-os-esp32-0.0.6-bread-compact-wifi-lcd.bin
    ```
 
    No Python? Espressif's browser flasher at <https://espressif.github.io/esptool-js/> does the same in Chrome or Edge: add the file at address `0x0` and press Program.

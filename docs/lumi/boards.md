@@ -6,7 +6,7 @@ Every board in `main/boards/` builds from upstream. With the Lumi options on, th
 
 | Board | Screen | Tested on hardware |
 |---|---|---|
-| `bread-compact-wifi-lcd` | 240x320 ST7789 (SPI) | 0.0.1 and 0.0.2 on a real board; 0.0.3 and 0.0.4 only in QEMU (0.0.5 changes no code) |
+| `bread-compact-wifi-lcd` | 240x320 ST7789 (SPI) | 0.0.1 and 0.0.2 on a real board; 0.0.3 and 0.0.4 only in QEMU (0.0.5 changes no code); 0.0.6 built only |
 | `bread-compact-wifi` | 128x64 SSD1306 OLED, 1-bit eyes | built only |
 | `otto-robot` | 240x240 | built only; its servos have not been moved by this firmware |
 | `lumi-qemu` | 240x320 framebuffer | QEMU |
